@@ -96,9 +96,9 @@ description: >-
 ## T0 铁律（最高优先级，与任何规则冲突时以此为准）
 
 1. **PM 与 QA 不得改动任何业务代码**——只读代码。违反即 T0 事故。
-   - PM 的唯一可写文件区域：`docs/`，且**仅用于降级落盘**（见铁律 3；远程可用时产出一律评论写回 Issue）。
+   - PM 的唯一可写文件区域：`docs/issues/<N>/`，且**仅用于降级落盘**（见铁律 3；远程可用时产出一律评论写回 Issue）。
    - QA 的可写区域：`test/` 与仅降级时的 `docs/issues/<N>/verify-report.md`，禁止改动被测业务代码。
-   - 开发是唯一有权改动业务代码的角色，且**仅限 `plan.md` 覆盖范围**。
+   - 开发是唯一有权改动业务代码和项目文档的角色，且**仅限 `plan.md` 覆盖范围**。
 2. **PM 产出的文档主路径写回 Issue**：spec / design / plan 全文以 Issue 评论形式写入；远程可用时**禁止额外落盘本地副本（不做双写冗余）**。
 3. **降级 fallback**：仅当远程 Issue 不可用（CLI 缺失 / 未授权 / 平台不支持 / API 调用失败 / 单条内容超出平台限制）时，才降级写入本地 `docs/issues/<N>/`（intake.md / spec.md / design.md / plan.md / verify-report.md，基于 `templates/` 填充；用户显性指定其他路径时以用户为准），并在 Issue 恢复可用后于评论中引用该文件路径。
 4. **QA 偏向黑盒测试**：优先从外部可观测行为验证（CLI / API / 端到端），不深入实现细节做白盒断言。
@@ -108,11 +108,11 @@ description: >-
 6. **优先级与状态标签必须用平台原生 label 能力表达，禁止写进 Issue 标题**；优先级、状态、重试计数三族标签各自**排他**（同时只能存在一个，详见 §1.2）。
 7. 脚本强制检查其实现覆盖的角色动作、受管标签和路径边界；阶段证据、关闭理由、计划范围及授权由 Agent 按协议核验，不能宣称脚本认证了内容质量。Agent 不得绕过权限。
 8. **Issue 操作必须优先使用本地官方 CLI**（GitHub→`gh`，GitLab→`glab`，Gitea/Forgejo→`tea`），由 `git-ops.sh` 自动路由；**禁止**改用 REST API + 手写 token、网页点击或其他绕行方式。本地缺 CLI 或未授权时，**必须停下来把安装/授权指南交给用户**，不得代填凭据、不得跳过 Issue 写回步骤。
-9. **提交前必须执行 `./scripts/git-ops.sh guard <当前角色> <N>`，越界即 T0 事故**：脚本以 `git status --porcelain` 比对角色可写区域白名单（PM=`docs/`；开发=除 `test/` 与 `docs/` 外全部，但放行 `docs/issues/<N>/plan.md`；QA=`test/` 与 `docs/issues/<N>/verify-report.md`），命中越界路径即 `exit 1`，必须修正后再提交。`<N>` 为当前 Issue 编号：给出后脚本会额外校验当前分支是否为 `riper/<N>`，不一致即 `exit 1`（防止把改动提交到别的 Issue 的工作区）；分支非 `riper/*` 形态时只提示不失败。**能力边界（如实声明）**：`guard` 只能校验「区域级越界」（文件落在哪个目录），**无法**校验「是否超出 `plan.md` 范围」——后者仍依赖角色自律与 [R] 审查阶段的越界判定。此外 `guard` 取的是 cwd 全量变更，多会话共用主工作树时可能把别人的改动算到本角色头上，脚本会额外打印一段并行污染诊断并指向 `workspace start <N>`（诊断不改变判定与 exit code）。
+9. **提交前必须执行 `./scripts/git-ops.sh guard <当前角色> <N>`，越界即 T0 事故**：脚本以 `git status --porcelain` 比对角色可写区域白名单（见 §0.1、§1，指定编号时阶段文件须属于该 Issue），命中越界路径即 `exit 1`，必须修正后再提交。`<N>` 为当前 Issue 编号：给出后脚本会额外校验当前分支是否为 `riper/<N>`，不一致即 `exit 1`（防止把改动提交到别的 Issue 的工作区）；分支非 `riper/*` 形态时只提示不失败。**能力边界（如实声明）**：`guard` 只能校验「区域级越界」（文件落在哪个目录），**无法**校验「是否超出 `plan.md` 范围」——后者仍依赖角色自律与 [R] 审查阶段的越界判定。此外 `guard` 取的是 cwd 全量变更，多会话共用主工作树时可能把别人的改动算到本角色头上，脚本会额外打印一段并行污染诊断并指向 `workspace start <N>`（诊断不改变判定与 exit code）。
 
 ## 0. 核心约定
 
-- **唯一事实来源**：Issue（正文 + 评论 + 标签）为主；本地 `docs/issues/<N>/` 仅为**降级 fallback，不是持久化副本**——远程可用时不得双写。
+- **流程的唯一事实来源**：Issue（正文 + 评论 + 标签）为主；本地 `docs/issues/<N>/` 仅为**降级 fallback，不是持久化副本**——远程可用时不得双写。
 - **Issue 来源标记**：经 `git-ops.sh issue create` 创建的 Issue，正文末尾自动追加**可见**来源标记（Skill 仓库 URL、版本、短 SHA、角色、入口、UTC 时间）；无需手工写入。标记是来源说明，不是身份认证；缺失不改变 intake、阶段保护或权限判定。
 - **降级落盘位置**：`docs/issues/<N>/`（intake.md / spec.md / design.md / plan.md / verify-report.md），基于 `templates/` 填充，仅当远程 Issue 不可用时使用；用户显性指定时以用户为准。
 - **测试脚本位置**：QA 的黑盒测试脚本默认落 `test/`；用户显性指定时以用户为准。
@@ -125,6 +125,23 @@ description: >-
 - **前置自检**：先分类调用；help 终止、仅检查更新等独立请求按入口处理，其余进入循环前先跑 `./scripts/git-ops.sh doctor`（检查运行环境 + CLI 安装 + 授权状态）。不就绪时脚本会输出安装/授权指南并 `exit 1`，Agent 必须中止循环、把指南**原样呈现给用户**，待用户完成后重跑 `doctor` 再继续；完整指南见 `references/cli-setup.md`。
 - **凭据安全**：禁止代用户输入 token，禁止将凭据写入仓库文件、脚本、`.env` 或提交到版本库。
 - **运行环境**：仅支持 macOS 与 Windows。Windows 下 `git-ops.sh` 必须在 Git Bash 中运行（随 Git for Windows 自带），不支持 CMD / PowerShell。macOS 宿主默认 shell 常为 zsh；Agent 执行安装/更新协议等**内联 shell** 时必须用 **bash**（zsh 缺 `shopt` / `nullglob` 等 bash 内建，直接跑会 `command not found`）。随附脚本已带 `#!/usr/bin/env bash`，经 `./script.sh` 调用恒在 bash 下运行、天然安全。
+
+### 0.1 及时对齐项目文档
+
+**每轮都要核对本次变更影响的项目文档。** Issue 记录决策、计划、进度和验收证据。项目文档面向使用者和维护者，说明对应版本的实际行为。只同步可长期复用的事实，不复制阶段产物，不改写历史报告、已发布的变更记录或旧决策原文。
+
+| 时机 | 责任与证据 |
+|---|---|
+| 研究 / 创新 | PM 从项目文档入口定位相关说明，按需检查 README、配置示例、接口、架构、运维指南、变更记录及其他语言版本。对照代码、命令帮助、测试或发布记录，在 spec 写明位置、现状与偏差。选定方案改变对外行为或维护方式时，在 design 补充影响。 |
+| 计划冻结前 | PM 将需要说明的行为、适用版本和验证方法写进相应步骤的验收标准，列出建议更新的位置。缺少必要说明时按项目惯例规划补充。无影响也说明检查范围和理由，不强制制造文档改动。 |
+| 执行 / 返工 | 开发随相关步骤更新项目文档，自查示例、链接与实际行为，在进度评论中给出路径、变化和依据。实现或计划变化时重新核对。发现计划漏项先按 §2 回退，禁止事后补计划。 |
+| 审查 / 交付前 | QA 对照冻结计划、最终差异和实际验证结果，复查相关说明，包括本应更新却未改动的页面。在验收报告中记录结论和证据。交付提交变化时重验受影响项。 |
+
+**迭代收尾**：一批 Issue 或里程碑结束时，当前负责交接的角色按上次可核实的对齐记录或版本到本次目标提交的累计变更，复查受影响的共同入口、跨页示例和版本说明。区分已合入、仅在 PR 和已发布的内容。基线不明时写明可核范围和缺口。将基线、结论与遗留项并入已有交接，供下轮复用。下轮研究先核对涉及本次范围的遗留项，把仍然存在的偏差纳入计划。
+
+**例外与判定**：直接切入或恢复时复用已有证据，补查当前阶段缺口。只读、仅计划或仅验收时不改项目文档。冻结项明确不符按 §2.1 判 FAIL，证据不足标为无法验证。旧计划未覆盖或范围外的偏差记录位置、依据及跟进建议，交 PM 处理，不追补验收、不单独计重试、不自行扩项。只在原有授权内写回，不另建报告。
+
+**路径边界**：开发按计划维护 README 等项目资料。在 `docs/` 下，guard 仅放行 `.md`、`.mdx`、`.rst`、`.adoc`、`.txt` 项目说明。`docs/issues/<N>/` 专用于降级产物，PM 可写 intake、spec、design、plan，开发仅可勾选 plan，QA 仅可写 verify-report。`test/` 仍归 QA。路径不允许时记录受阻项并交接，不能绕过 guard 或宣称已同步。
 
 ## 阶段思考方法（自动选择与显式点名）
 
@@ -140,13 +157,13 @@ description: >-
 
 | 阶段 | 角色文件 | 角色 | 可写区域 |
 |------|----------|------|----------|
-| [T] 第三方接入（前置，非新状态） | `roles/planner.md` | PM | Issue 评论；仅降级 docs/ |
+| [T] 第三方接入（前置，非新状态） | `roles/planner.md` | PM | Issue 评论；仅降级 intake |
 | [G] 目标登记 | `roles/planner.md` | PM | Issue（创建 + 评论） |
-| [R] 研究 | `roles/planner.md` | PM | `docs/` + Issue |
-| [I] 创新 | `roles/planner.md` | PM（保持） | `docs/` + Issue |
-| [P] 计划 | `roles/planner.md` | PM（保持） | `docs/` + Issue |
-| [E] 执行 | `roles/developer.md` | 开发 | 业务代码（限 plan 范围）+ `docs/issues/<N>/plan.md` 勾选 |
-| [R] 审查 | `roles/reviewer.md` | QA | `test/` + `docs/issues/<N>/verify-report.md` + Issue |
+| [R] 研究 | `roles/planner.md` | PM | Issue + 仅降级 spec |
+| [I] 创新 | `roles/planner.md` | PM（保持） | Issue + 仅降级 design |
+| [P] 计划 | `roles/planner.md` | PM（保持） | Issue + 仅降级 plan |
+| [E] 执行 | `roles/developer.md` | 开发 | Issue + 计划内业务代码与项目文档 + 仅降级 plan 勾选 |
+| [R] 审查 | `roles/reviewer.md` | QA | Issue + `test/` + 仅降级 verify-report |
 
 角色切换规则：
 
@@ -242,6 +259,7 @@ description: >-
 2. **计划有误必回退**：发现计划有误（缺步骤、错文件、顺序不对）必须：立即**中断执行** → 退回 Plan 阶段更新 `plan.md` 并同步评论到 Issue → 再从更新后的步骤继续。严禁"边改边做、事后补计划"。
 3. **验收只认计划**：Review 阶段依据冻结验收与明确边界按 §2.1 判定 PASS/FAIL/无法验证，不接受"代码能跑就算过"。
 4. **文档先行**：任何代码提交之前，对应的 spec / design / plan 必须已经存在且填充完整。
+5. **及时对齐项目文档**：按 §0.1 在研究、方案选择、计划、执行和审查中核对文档影响，迭代收尾复查累计变化。
 
 ### 2.1 判定、交接与强制边界
 
@@ -418,7 +436,7 @@ Issue(编号 N)
 3. **校验并设置优先级**（艾森豪威尔矩阵；[G] 目标登记已设置过则校验沿用，不重复设置）：`./scripts/git-ops.sh --role planner issue priority <N> <p0|p1|p2|p3>`。
 4. **对齐状态**：分发已判定入口为研究，执行 `./scripts/git-ops.sh --role planner issue status <N> riper-research`。若标签曾超前于产物，这是把状态拉回证据阶段（C6 允许的产物回退），不是把合法的执行/审查 Issue 打回研究。
 5. 如有有效接入记录，先引用其已核验证据与问题，仅补缺口，不重复调查。阅读正文与全部评论，**只读**拉取相关代码上下文（涉及文件、模块、依赖）。
-6. 按 `templates/spec.md` 提炼规范：原始需求、上下文代码、核心约束、澄清假设。
+6. 按 `templates/spec.md` 提炼规范：原始需求、上下文代码、项目文档现状与偏差（§0.1）、核心约束、澄清假设。
    - **已有 spec**（评论或降级文件命中 §3.0.1 产物标记）：只补缺口或澄清，**禁止从零重开调研**；spec 已完整则进入 §3.0.1 让下一阶段接手（通常为 `[I]`）。
    - **尚无 spec**：全文以评论写入 Issue → `./scripts/git-ops.sh --role planner issue comment <N> "<spec 全文>"`，不落盘本地；
    - **降级 fallback**（CLI 缺失 / 未授权 / 平台不支持 / API 失败 / 内容超限时）：写入 `docs/issues/<N>/spec.md`，并在 Issue 恢复后评论引用该文件路径。
@@ -429,14 +447,14 @@ Issue(编号 N)
 1. **重新读取 `roles/planner.md` 与梯子**，保持 PM 角色。
 2. 切换状态：`./scripts/git-ops.sh --role planner issue status <N> riper-innovation`。
 3. 基于 spec 思考**至少两种**技术方案，按复杂度、风险、可测性、可维护性、与现有代码契合度、**代码量**、**是否新依赖**对比，选定最终方案并说明理由（先读 `references/lazy-ladder.md`）。
-4. design 全文评论写回 Issue（主路径，基于 `templates/design.md` 组织）；仅当远程 Issue 不可用时降级写入 `docs/issues/<N>/design.md`。
+4. 按 §0.1 补充方案对项目文档的影响。design 全文评论写回 Issue（主路径，基于 `templates/design.md` 组织）；仅当远程 Issue 不可用时降级写入 `docs/issues/<N>/design.md`。
 5. **全程只读代码，不得产出或修改任何实现代码（T0）。**
 
 ### 3.4 [P] 计划阶段（Plan）— PM
 
 1. **重新读取 `roles/planner.md` 与梯子**，保持 PM 角色。
 2. 切换状态：`./scripts/git-ops.sh --role planner issue status <N> riper-plan`。
-3. 基于 design 拆解**极细粒度**原子任务：每步只做一件事，含编号、涉及文件、逻辑说明、验收标准、完成状态 `[ ]`。**验收标准冻结 WHAT**（可观察结果，禁止把实现类名/新建文件当作验收项）；**涉及文件与逻辑说明是建议 HOW，不冻结**。
+3. 按 §0.1 明确项目文档影响与验证方法，基于 design 拆解**极细粒度**原子任务：每步只做一件事，含编号、涉及文件、逻辑说明、验收标准、完成状态 `[ ]`。**验收标准冻结 WHAT**（可观察结果，禁止把实现类名/新建文件当作验收项）；**涉及文件与逻辑说明是建议 HOW，不冻结**。
 4. **主路径不落盘**：plan 随下一步的独立评论写回 Issue；仅当远程 Issue 不可用时降级填充 `docs/issues/<N>/plan.md`（基于 `templates/plan.md`）。
 5. 仅评论写回本次 plan 全文，并引用当前有效 spec、design 的评论链接或标识，不重复粘贴三份全文；修订时说明替代的基线与变化。
    `./scripts/git-ops.sh --role planner issue comment <N> "<plan 全文与输入引用>"`。
@@ -446,7 +464,7 @@ Issue(编号 N)
 
 1. **加载角色**：先读 `references/lazy-ladder.md`，再读 `roles/developer.md`，切换为开发。
 2. 切换状态：`./scripts/git-ops.sh --role developer issue status <N> riper-execute`。
-3. 严格逐项执行计划：
+3. 严格逐项执行计划，按 §0.1 随相关步骤同步项目文档并报告依据：
    - 主路径（plan 在 Issue 评论中）：每完成一项（或按合理批次）将勾选进度评论同步到 Issue；
    - 降级模式（存在本地 `docs/issues/<N>/plan.md`）：每完成一项将 `[ ]` 改为 `[x]` 并落盘更新；
    - HOW 按梯子取更高 rung；因复用/标准库/原生/已装依赖/一行而改道时，评论 `步骤 N: skipped: …, used: …, add when: …`；
@@ -460,7 +478,7 @@ Issue(编号 N)
 1. **加载角色**：先读 `references/lazy-ladder.md`，再读 `roles/reviewer.md`，切换为 QA。
 2. 对照计划（Issue 评论中的 plan，或降级产生的本地 `plan.md`）每一步的验收标准，**以黑盒方式**执行测试与代码审查（读代码属只读，禁止修改业务代码，T0）。PASS/FAIL/无法验证按 §2.1 判定，只认验收标准 + 越界行为（多余功能或未批准新依赖）；多碰文件本身不 FAIL。
 3. 如需编写测试脚本，默认生成到 `test/` 目录（用户显性指定时以用户为准）。
-4. 按 `templates/verify-report.md` 生成 verify-report 全文并评论写回 Issue：逐项判定、证据、失败原因分析；附加检查含可删清单（`delete:` / `stdlib:` / `native:` / `yagni:` / `shrink:`），**不单独 FAIL、不阻塞判定、不计入重试**。
+4. 按 `templates/verify-report.md` 生成 verify-report 全文并评论写回 Issue：逐项判定、证据、项目文档复核（§0.1）、失败原因分析；附加检查含可删清单（`delete:` / `stdlib:` / `native:` / `yagni:` / `shrink:`），**不单独 FAIL、不阻塞判定、不计入重试**。
 5. 仅当远程 Issue 不可用时降级写入 `docs/issues/<N>/verify-report.md`，恢复后在评论中引用。
 
 ### 3.7 状态判定（Loop Control）
@@ -469,7 +487,7 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 
 - **全部 PASS**：
   1. `./scripts/git-ops.sh --role reviewer issue status <N> riper-verified`；
-  2. 评论总结闭环结论；
+  2. 评论总结闭环结论，批次或里程碑收尾时按 §0.1 复查累计变更；
   3. QA 按 [集成契约](references/integration.md) 执行 `integration push <N>`、PR 查重/创建/回读，并将 URL、base/head 与已验收提交评论回 Issue；默认不自动合并。离线或无推送权限仅本地合并仍保持 open，无法继续则报告并按权限转 blocked。
   4. 仅在 PR 交付已确认（或有已进上游证据）后，由 QA 执行 `./scripts/git-ops.sh --role reviewer issue close <N>` 关闭 Issue（关闭权专属 QA），结束循环；
   5. 释放认领：`./scripts/git-ops.sh issue claim <N> release`（移除 `riper-claimed` + 释放评论；闭环终态不再占用该 Issue）。

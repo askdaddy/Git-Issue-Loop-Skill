@@ -8,12 +8,25 @@ Current stable release: [v0.6.20](https://github.com/askdaddy/Git-Issue-Loop-Ski
 **Goal registration → Research → Innovation → Plan → Execute → Review**. A plain
 goal works too: the Planner drafts, confirms, and files it as an issue before the
 loop starts (goal bootstrap). It treats the Git Issue
-body, comments, and labels as the source of truth; local Markdown documents in
+body, comments, and labels as the source of truth for workflow state. Stage records in
 `docs/issues/<N>/` are used only as a degraded fallback when the remote Issue
 platform is unavailable, never as redundant duplicates.
 
 The Skill works with GitHub, GitLab, Gitea, and Forgejo through their official
 CLIs: `gh`, `glab`, and `tea`.
+
+## Keeping project documentation current (unreleased)
+
+The Planner checks relevant guides against actual behavior and includes
+reader-facing changes and verification in the plan. The Developer updates
+documentation alongside the implementation. The Reviewer checks the final
+diff against the evidence. At the end of an iteration, check shared guides
+against the combined changes across issues.
+
+For example, when a CLI default changes, update the configuration guide and
+examples and check the help output. For an internal refactor with no reader
+impact, record what you checked and why no edit is needed. Keep stage records
+in the Issue. See [SKILL.md §0.1](SKILL.md#01-及时对齐项目文档) for path permissions.
 
 ## What it provides
 

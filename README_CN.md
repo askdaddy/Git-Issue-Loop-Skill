@@ -7,9 +7,15 @@
 `iloop` 是一个面向 Agent 的 Issue 驱动 RIPER 研发闭环 Skill：
 **目标登记（Goal）→ 研究（Research）→ 创新（Innovation）→ 计划（Plan）→ 执行（Execute）→ 审查（Review）**。
 给一句目标也可以：Planner 会先把目标整理成草稿、经你确认后登记为 Issue，再进入闭环（目标直入）。
-它以 Git Issue 的正文、评论和标签为唯一事实来源；本地 Markdown 文档（`docs/issues/<N>/`）仅在远程 Issue 不可用时作为降级 fallback，不做双写冗余。
+Git Issue 的正文、评论和标签是流程状态的唯一事实来源。阶段文档（`docs/issues/<N>/`）仅在远程 Issue 不可用时作为降级 fallback，不做双写冗余。
 
 Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `gh`、`glab`、`tea`。
+
+## 及时对齐项目文档（开发版）
+
+每轮研究时，PM 对照实际行为检查相关说明，在计划中明确读者需要了解的变化和验证方法。开发随实现更新 README、使用指南或示例。QA 交付前核对最终差异和验证证据。迭代收尾再按累计变更复查，避免多张票各自正确、合起来互相矛盾。
+
+例如，命令默认值改变时，同步使用示例和配置说明，核对帮助输出。内部重构未影响读者时，在 Issue 说明核对依据即可。项目文档与阶段记录分开维护，路径权限见 [SKILL.md §0.1](SKILL.md#01-及时对齐项目文档)。
 
 ## 提供的能力
 
