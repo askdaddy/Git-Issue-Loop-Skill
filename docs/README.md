@@ -7,6 +7,7 @@
 | 内容 | 拥有该规则的文档或实现 |
 |---|---|
 | 项目介绍与快速开始 | [English](../README.md)、[简体中文](../README_CN.md) |
+| 项目文档对齐与迭代收尾 | [核心规则](../SKILL.md#01-及时对齐项目文档)、[阶段模板](../templates/) |
 | RIPER、角色权限与恢复 | [SKILL.md](../SKILL.md)、[角色文件](../roles/) |
 | 安装、备份、更新与回滚 | [INSTALL.md](../INSTALL.md)、[skill-manifest.json](../skill-manifest.json) |
 | CLI 安装、授权与标签初始化 | [CLI 指南](../references/cli-setup.md) |
@@ -45,9 +46,11 @@ done
 文档对齐时，分别核对以下来源：
 
 - README 的稳定版链接：远端最高稳定 tag 与对应 Release；manifest 的版本字段不等于当前安装版本。
-- 中英文 README 的测试数量：`test/*-invariants.sh` 的实际文件数；历史 CHANGELOG / 验收报告保留当时的数量。
+- 中英文 README 均指向 `test/`，不硬编码套件数量（见 #86 和 `test/iloop-buffer-invariants.sh`）。需要数量时按当前提交的 `test/*-invariants.sh` 实测，保留历史 CHANGELOG 和验收报告中的原值。
 - 功能介绍、命令入口与目录说明：当前 SKILL、脚本与 references，尤其是阶段思考方法、全局反馈队列和自由标签补建。
 - 本地 Markdown 链接与锚点：目标文件和标题存在；历史材料中的旧引用按历史背景解释。
+
+每张票在计划中明确需要同步的行为或无影响依据。开发随变更更新说明，QA 对照最终提交复核。迭代收尾从上次核对的提交或版本起复查共同入口，例如多票先后修改同一命令的参数与示例时，按最终帮助输出核实两种语言的说明。未发布能力写在 CHANGELOG 的 Unreleased 区，标清 README 中的适用范围。
 
 只对齐文档时不必递增版本、移动稳定 tag 或更新本机安装；相关变更随后续明确授权的版本发布分发。
 

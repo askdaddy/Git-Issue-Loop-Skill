@@ -479,18 +479,16 @@ status_allowed() {
 
 # ---------------------------------------------------------------------------
 # 角色可写区域（T0 铁律 1 的脚本化；与 SKILL.md §1 persona 表 / roles/*.md 同源）
-#   planner   → 仅 docs/（降级落盘）
-#   reviewer  → 仅 test/ 与 docs/issues/*/verify-report.md
-#   developer → 业务代码：除 test/ 与 docs/ 外全部，但放行 docs/issues/*/plan.md（勾选完成状态）
+#   docs/issues/<N>/ 仅放行本角色的降级产物，项目文档由开发按计划更新。
 # role_writable_paths 输出人类可读白名单（供 guard 失败时回显 + 验收 grep）；
 # path_writable 做实际放行判定。二者必须同步修改，避免文档与实现漂移。
 # ---------------------------------------------------------------------------
 role_writable_paths() {
   local role="$1"
   case "${role}" in
-    planner)   printf '%s\n' "docs/" ;;
-    reviewer)  printf '%s\n' "test/" "docs/issues/*/verify-report.md" ;;
-    developer) printf '%s\n' "（业务代码：除 test/ 与 docs/ 外全部）" "docs/issues/*/plan.md" ;;
+    planner)   printf '%s\n' "docs/issues/<N>/{intake,spec,design,plan}.md" ;;
+    reviewer)  printf '%s\n' "test/" "docs/issues/<N>/verify-report.md" ;;
+    developer) printf '%s\n' "test/ 与 docs/ 之外的路径" "docs/ 下的项目文档（.md .mdx .rst .adoc .txt，排除 issues/）" "docs/issues/<N>/plan.md" ;;
     *)
       log_error "未知角色：${role}（应为 planner / developer / reviewer）。"
       exit 1
@@ -500,33 +498,31 @@ role_writable_paths() {
 
 # 判定单个路径是否落在该角色的可写区域内（Bash 3.2 兼容：用 case 通配，禁 declare -A）
 path_writable() {
-  local role="$1" path="$2"
+  local role="$1" path="$2" num="${3:-}" ticket
+  # 阶段文件先于项目文档匹配。case 的 * 可跨目录，显式校验层级和票号。
+  if [[ "${path}" == docs/issues/* ]]; then
+    ticket="${path#docs/issues/}"
+    ticket="${ticket%%/*}"
+    valid_issue_num "${ticket}" || return 1
+    [[ -z "${num}" || "${ticket}" == "${num}" ]] || return 1
+    case "${role}:${path#docs/issues/${ticket}/}" in
+      planner:intake.md|planner:spec.md|planner:design.md|planner:plan.md) return 0 ;;
+      developer:plan.md|reviewer:verify-report.md) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
   case "${role}" in
-    planner)
-      case "${path}" in
-        docs/*) return 0 ;;
-        *)      return 1 ;;
-      esac
-      ;;
-    reviewer)
-      case "${path}" in
-        test/*)                          return 0 ;;
-        docs/issues/*/verify-report.md)  return 0 ;;
-        *)                               return 1 ;;
-      esac
-      ;;
+    planner)  return 1 ;;
+    reviewer) [[ "${path}" == test/* ]] ;;
     developer)
       case "${path}" in
-        docs/issues/*/plan.md) return 0 ;;  # 例外先于 docs/ 拒绝
-        test/*)                return 1 ;;
-        docs/*)                return 1 ;;
-        *)                     return 0 ;;  # 业务代码默认放行
+        test/*) return 1 ;;
+        docs/*.md|docs/*.mdx|docs/*.rst|docs/*.adoc|docs/*.txt) return 0 ;;
+        docs/*) return 1 ;;
+        *) return 0 ;;
       esac
       ;;
-    *)
-      log_error "未知角色：${role}（应为 planner / developer / reviewer）。"
-      exit 1
-      ;;
+    *) return 1 ;;
   esac
 }
 
@@ -1949,7 +1945,8 @@ cmd_guard() {
   fi
 
   local changed
-  changed="$(git status --porcelain)"
+  # 展开新目录，重命名按删除和新增分别检查，避免源路径逃过角色校验。
+  changed="$(git status --porcelain --untracked-files=all --no-renames)"
   if [[ -z "${changed}" ]]; then
     log_info "guard(${role}) 通过：无待检变更（工作区干净）。"
     _iloop_evt_mark "success" "unknown" "clean" "none"
@@ -1966,14 +1963,11 @@ cmd_guard() {
   local total=0 violated=0 line path violations=""
   while IFS= read -r line; do
     [[ -z "${line}" ]] && continue
-    # porcelain 格式：XY<space>path；重命名为 "old -> new"，取新路径
+    # porcelain v1：XY<space>path。路径中的字面 " -> " 也属于文件名。
     path="${line:3}"
-    case "${path}" in
-      *" -> "*) path="${path##* -> }" ;;
-    esac
     path="${path%\"}"; path="${path#\"}"
     total=$((total + 1))
-    if ! path_writable "${role}" "${path}"; then
+    if ! path_writable "${role}" "${path}" "${num}"; then
       violated=$((violated + 1))
       violations="${violations}  - ${path}"$'\n'
     fi

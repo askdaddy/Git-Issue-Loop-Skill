@@ -8,6 +8,10 @@ than `main`.
 
 ### Added
 
+- Project documentation checks throughout the loop and at iteration close
+  (#101). Developers can update planned text documentation under `docs/`.
+  The guard separates project guides from role-specific Issue records and
+  checks the record owner when given an Issue number.
 - Opt-in live CLI smoke (#81, #83): `test/iloop-live-smoke-invariants.sh`
   runs the real wrapper against a disposable sandbox repository, so platform
   drift that every stub fixture hides becomes observable. It stays off unless
