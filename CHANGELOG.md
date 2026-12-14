@@ -6,6 +6,8 @@ than `main`.
 
 ## [Unreleased]
 
+## [0.6.21] - 2026-12-14
+
 ### Added
 
 - Project documentation checks throughout the loop and at iteration close
@@ -48,12 +50,13 @@ than `main`.
 
 ### Validation
 
-- All 30 shell invariant suites pass, including new fixtures for the smoke
-  sandbox lifecycle, the batch retry/claim column and the feedback list states.
-- The live smoke ran against real GitHub and a local Gitea instance, which is
-  what surfaced missing `labels init` and the `tea` parsing defects. Auto-pick,
-  `smoke require-origin` and the label write paths were verified there; glab
-  and the sandbox `delete` path remain unverified.
+- The release checks cover 29 offline suites and a live GitHub sandbox
+  smoke test. New guard fixtures cover nested guides, cross-Issue edits and
+  moves out of protected directories. Documentation scenarios are reviewed
+  against the protocol without an independent Agent run.
+- Earlier live checks on GitHub and local Gitea exposed missing label setup
+  and the `tea` parsing defects. Live GitLab testing and sandbox repository
+  deletion remain unverified.
 
 ## [0.6.20] - 2026-11-20
 

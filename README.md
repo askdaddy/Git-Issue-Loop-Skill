@@ -2,7 +2,7 @@
 
 [简体中文](README_CN.md)
 
-Current stable release: [v0.6.20](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.20). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current stable release: [v0.6.21](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.21). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 `iloop` is an Agent Skill for running an issue-driven RIPER engineering loop:
 **Goal registration → Research → Innovation → Plan → Execute → Review**. A plain
@@ -15,7 +15,7 @@ platform is unavailable, never as redundant duplicates.
 The Skill works with GitHub, GitLab, Gitea, and Forgejo through their official
 CLIs: `gh`, `glab`, and `tea`.
 
-## Keeping project documentation current (unreleased)
+## Keeping project documentation current
 
 The Planner checks relevant guides against actual behavior and includes
 reader-facing changes and verification in the plan. The Developer updates

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-当前稳定版：[v0.6.20](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.20)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前稳定版：[v0.6.21](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.21)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 `iloop` 是一个面向 Agent 的 Issue 驱动 RIPER 研发闭环 Skill：
 **目标登记（Goal）→ 研究（Research）→ 创新（Innovation）→ 计划（Plan）→ 执行（Execute）→ 审查（Review）**。
@@ -11,7 +11,7 @@ Git Issue 的正文、评论和标签是流程状态的唯一事实来源。阶�
 
 Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `gh`、`glab`、`tea`。
 
-## 及时对齐项目文档（开发版）
+## 及时对齐项目文档
 
 每轮研究时，PM 对照实际行为检查相关说明，在计划中明确读者需要了解的变化和验证方法。开发随实现更新 README、使用指南或示例。QA 交付前核对最终差异和验证证据。迭代收尾再按累计变更复查，避免多张票各自正确、合起来互相矛盾。
 
