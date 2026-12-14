@@ -423,12 +423,18 @@ for f in scripts/git-ops.sh docs/issues/1/spec.md docs/issues/1/plan.md docs/iss
 done
 git -C "$GREPO" add -A >/dev/null 2>&1
 git -C "$GREPO" -c user.email=t@t -c user.name=t commit -qm init >/dev/null 2>&1
-gchk() { # <role> <want-rc> <file> <new|edit> <desc>
+gchk() { # <role> <want-rc> <file> <new|edit|move> <desc> [issue]
   local role="$1" want="$2" file="$3" mode="$4" desc="$5"
   git -C "$GREPO" checkout -q . 2>/dev/null || true; git -C "$GREPO" clean -qfd 2>/dev/null || true
-  if [[ "$mode" == new ]]; then mkdir -p "$GREPO/$(dirname "$file")"; echo y > "$GREPO/$file"; else echo y >> "$GREPO/$file"; fi
+  case "$mode" in
+    new) mkdir -p "$GREPO/$(dirname "$file")"; echo y > "$GREPO/$file" ;;
+    edit) echo y >> "$GREPO/$file" ;;
+    move) git -C "$GREPO" mv "$file" docs/guide.md ;;
+  esac
   local rc=0
-  ( cd "$GREPO" && bash "$GITOPS" guard "$role" >/dev/null 2>&1 ) || rc=$?
+  ( cd "$GREPO" && bash "$GITOPS" --role "$role" guard "$role" "${@:6}" >/dev/null 2>&1 ) || rc=$?
+  # git mv changes the index too. Undo it before the next fixture.
+  if [[ "$mode" == move ]]; then git -C "$GREPO" mv docs/guide.md "$file"; fi
   [[ "$rc" == "$want" ]] && pass "guard $role $desc (rc=$rc)" || fail "guard $role $desc rc=$rc want=$want"
 }
 gchk planner   0 docs/issues/1/spec.md         edit "edits spec.md -> allow"
@@ -440,6 +446,26 @@ gchk developer 0 docs/issues/1/plan.md         edit "edits plan.md -> allow"
 gchk developer 1 docs/issues/1/spec.md         edit "edits spec.md -> deny"
 gchk developer 0 scripts/git-ops.sh            edit "edits scripts -> allow"
 gchk developer 1 test/foo.sh                   edit "edits test -> deny"
+# Project guides and Issue records have different owners (#101).
+gchk developer 0 README.md edit "updates reader-facing docs" 1
+for ext in md mdx rst adoc txt; do
+  gchk developer 0 "docs/new dir/指南.$ext" new "new nested guide .$ext" 1
+done
+gchk developer 1 docs/new/script.sh new "deny scripts in new doc directories" 1
+gchk developer 1 docs/issues/1/nested/plan.md new "deny nested plan lookalike" 1
+gchk developer 1 docs/issues/1/spec.md move "deny moving spec into project docs" 1
+gchk developer 1 'test/a -> guide.md' new "literal arrow is part of test path" 1
+gchk developer 0 docs/issues/1/plan.md edit "own plan" 1
+gchk developer 1 docs/issues/1/plan.md edit "another issue's plan" 2
+gchk planner 1 docs/guide.md new "deny project guide" 1
+gchk planner 1 docs/issues/1/verify-report.md edit "deny QA record" 1
+gchk planner 1 docs/issues/1/spec.md edit "another issue's spec" 2
+for stage in intake spec design plan; do
+  gchk planner 0 "docs/issues/2/$stage.md" new "own $stage in new directory" 2
+done
+gchk reviewer 1 docs/guide.md new "deny project guide" 1
+gchk reviewer 0 docs/issues/1/verify-report.md edit "own report" 1
+gchk reviewer 1 docs/issues/1/verify-report.md edit "another issue's report" 2
 git -C "$GREPO" checkout -q . 2>/dev/null || true; git -C "$GREPO" clean -qfd 2>/dev/null || true
 rc=0; ( cd "$GREPO" && bash "$GITOPS" guard developer >/dev/null 2>&1 ) || rc=$?
 [[ "$rc" -eq 0 ]] && pass "guard clean tree -> exit 0" || fail "guard clean tree rc=$rc"
