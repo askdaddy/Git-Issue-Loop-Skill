@@ -16,32 +16,27 @@ pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
 
 mkdir -p "$WORK/bin"
-cat > "$WORK/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-echo "$*" >> "${STUB_LOG:-/dev/null}"
-case "${1:-} ${2:-}" in
-  "auth status") printf 'github.com\n  - Active account: true\n' ;;
-  "api user")    printf 'testowner\n' ;;
-  "repo create") printf 'created %s\n' "${3:-}" ;;
-  "repo delete") printf 'deleted %s\n' "${3:-}" ;;
-esac
-exit 0
-STUB
+# Force the stubbed forge even when launched from a non-GitHub checkout.
+git init -q "$WORK/repo"
+cd "$WORK/repo"
+git remote add origin https://github.com/testowner/project.git
+cp "$ROOT/test/fixtures/smoke_cli.py" "$WORK/bin/gh"
+export SMOKE_CASE=present
 chmod +x "$WORK/bin/gh"
 export PATH="$WORK/bin:$PATH" STUB_LOG="$WORK/calls"
 
 # ---------------------------------------------------------------------------
 # create: default name carries the marker and a UTC stamp
 # ---------------------------------------------------------------------------
-out="$(bash "$GITOPS" smoke sandbox create 2>&1)" || true
+out="$(bash "$GITOPS" smoke sandbox create)"
 case "$out" in
-  *"/iloop-smoke-"*) pass "create names the sandbox with the marker + UTC stamp" ;;
+  tester/iloop-smoke-*) pass "create names the sandbox with the marker + UTC stamp" ;;
   *) fail "create produced no marker name: $out" ;;
 esac
 
-out="$(bash "$GITOPS" smoke sandbox create --name iloop-smoke-custom 2>&1)" || true
+out="$(bash "$GITOPS" smoke sandbox create --name iloop-smoke-custom)"
 case "$out" in
-  *"iloop-smoke-custom"*) pass "create honours --name when it carries the marker" ;;
+  tester/iloop-smoke-custom) pass "create honours --name when it carries the marker" ;;
   *) fail "create ignored --name: $out" ;;
 esac
 
