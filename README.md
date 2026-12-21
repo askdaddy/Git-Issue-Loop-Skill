@@ -41,6 +41,19 @@ a Developer whose plan covers safe local testing can correct the example
 and explain why isolation matters and what output to expect. The Reviewer
 follows the guide from its entry point. Plan cross-module rewrites separately.
 
+### Auditing documentation on request
+
+With a Skill checkout that includes the [audit guide](references/docs-audit.md),
+ask the Agent to run `/iloop docs` from the project root. For a narrower review,
+try `/iloop docs audit docs/deploy/`. The report lists what was checked, sources,
+reader impact, confidence and a suggested fix for each finding. Local checks
+work offline without a platform CLI. Check the installed version for this
+entry point before relying on it in a stable release.
+
+Use `/iloop docs align D1` to preview a fix for finding D1. Both requests
+leave files and Issues untouched. Repairs require explicit authorization
+and follow the usual Issue, plan and review process.
+
 ## What it provides
 
 - A `/iloop` entry point for a complete RIPER loop, planning-only work, review,
@@ -241,6 +254,8 @@ Common invocations:
 | `/iloop #44` | Read the target, check intake, then resume the supported stage. |
 | `/iloop Build X` | Draft a goal Issue and create it after confirmation. |
 | `/iloop help` | Show usage and the installed version; stop without entering the loop or activating the buffer. |
+| `/iloop docs` or `/iloop docs audit <scope>` | Report findings in chat. Skip the environment check for local audits. |
+| `/iloop docs align D1` | Preview the selected repair. |
 | `/iloop exit` | Leave the buffer explicitly and print a handoff summary; keep the Issue open and the claim held. |
 | `Plan only; do not execute` | Stop after planning, within the requested scope. |
 | `Use the decision architect to compare these options` | Select the named thinking method within the current stage and scope. |

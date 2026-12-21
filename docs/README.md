@@ -7,6 +7,7 @@
 | 内容 | 拥有该规则的文档或实现 |
 |---|---|
 | 项目介绍与快速开始 | [English](../README.md)、[简体中文](../README_CN.md) |
+| 独立盘点与修复预览 | [盘点指南与证据样例](../references/docs-audit.md) · `/iloop docs audit docs/` 只读，`/iloop docs align D1` 仅预览 |
 | 项目文档对齐与迭代收尾 | [Well-Docs 维护方法](../references/well-docs.md)、[核心规则](../SKILL.md#01-及时对齐项目文档)、[阶段模板](../templates/) |
 | RIPER、角色权限与恢复 | [SKILL.md](../SKILL.md)、[角色文件](../roles/) |
 | 安装、备份、更新与回滚 | [INSTALL.md](../INSTALL.md)、[skill-manifest.json](../skill-manifest.json) |
