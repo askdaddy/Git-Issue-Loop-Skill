@@ -28,6 +28,19 @@ examples and check the help output. For an internal refactor with no reader
 impact, record what you checked and why no edit is needed. Keep stage records
 in the Issue. See [SKILL.md §0.1](SKILL.md#01-及时对齐项目文档) for path permissions.
 
+### Well-Docs (unreleased)
+
+[Well-Docs](references/well-docs.md) is the fourth engineering principle,
+alongside Issue Driven, SDD and Lazy Ladder. No extra prompt is needed.
+When users correct a misunderstanding, a tricky fix reveals a prerequisite,
+QA sends work back or several issues affect one module, check whether
+readers can complete the task using the project guides alone.
+
+For example, if a local test command unexpectedly writes to a live service,
+a Developer whose plan covers safe local testing can correct the example
+and explain why isolation matters and what output to expect. The Reviewer
+follows the guide from its entry point. Plan cross-module rewrites separately.
+
 ## What it provides
 
 - A `/iloop` entry point for a complete RIPER loop, planning-only work, review,
@@ -280,7 +293,7 @@ scripts/runtime-events.sh Opt-in NDJSON runtime events written to fd 3
 scripts/integration.sh   Push, PR, Release, and cleanup operations loaded by git-ops.sh
 roles/                   Planner, Developer, and Reviewer role instructions
 templates/               Intake, spec, design, plan, verification-report, and run-summary templates
-references/              CLI setup, intake, feedback, integration, runtime output, thinking methods, minimum-code ladder
+references/              CLI setup, intake, feedback, integration, runtime output, thinking methods, minimum-code ladder, Well-Docs
 test/                    Shell invariant suites and human-reviewed protocol scenarios
 CHANGELOG.md             Stable-release change history
 docs/README.md           Documentation map, maintenance checks, and historical context
@@ -293,7 +306,7 @@ docs/issues/<N>/         New stage documents only when the remote Issue platform
 
 This repository contains a static Skill and Bash scripts; it has no Node dependency
 installation or build step. See [docs/README.md](docs/README.md) for the document
-map, full-suite command, and historical-record boundaries. Verify documentation,
+map, offline checks, live smoke prerequisites and historical records. Verify documentation,
 script behavior, and release versions against their owning sources; historical
 Issue plans are not current specifications.
 

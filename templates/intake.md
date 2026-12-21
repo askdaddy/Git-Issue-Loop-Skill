@@ -17,6 +17,7 @@ intake-status: pending / pending-handoff / complete（保留一个）
 - 缺陷：复现条件、尝试、结果、根因；未确定就注明未知：
 - 需求：场景、现状差距、约束与验收意向：
 - 待确认问题、暂停条件与用户答复：
+<!-- Well-Docs：支持问题或用户纠正暴露说明缺口时，附上入口、适用版本和证据。沿原处置出口，不自动转研发。 -->
 
 ## 分诊与处置
 - kind: question / configuration / documentation / bug / feature / mixed / unknown

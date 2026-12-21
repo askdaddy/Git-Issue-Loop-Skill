@@ -33,6 +33,8 @@
 
 ## 2.1 支持分诊与处置出口
 
+按 [Well-Docs](well-docs.md) 检查读者能否从当前入口找到适用版本的答案。反复咨询或纠正时，在接入记录中保留已核实的说明缺口，不自动编辑项目文档或新建跟进票。
+
 维护者调用后按内容判断 `kind: question | configuration | documentation | bug | feature | mixed | unknown`，不用作者职业推断；混合报告分别列出子诉求并关联，不擅自拆票。使用者无需了解 iloop 或添加标签。本协议不监听新 Issue，不定时催问。
 
 在 Intake 中记录 `disposition: answered | needs-info | duplicate | declined | engineering | linked-pr`、证据、建议答复、实际已发评论链接、维护者决定及关闭授权。`intake-status` 描述接入完整性，disposition 描述处置；complete 不等于 verified、修复或已关闭。没有实际发出的答复不能记作 answered。

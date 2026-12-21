@@ -17,6 +17,12 @@ Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `g
 
 例如，命令默认值改变时，同步使用示例和配置说明，核对帮助输出。内部重构未影响读者时，在 Issue 说明核对依据即可。项目文档与阶段记录分开维护，路径权限见 [SKILL.md §0.1](SKILL.md#01-及时对齐项目文档)。
 
+### Well-Docs 主动维护（开发版，尚未发布）
+
+[Well-Docs](references/well-docs.md) 是继 Issue Driven、SDD、Lazy Ladder 之后的第四项核心工程理念。使用者无需专门提醒。遇到用户纠正、排障取得新证据、QA 返工或多张票影响同一模块时，iloop 会核对现有说明能否让读者独立完成任务。
+
+例如，贡献者按指南运行测试却触发真实写入。若计划已覆盖安全运行本地测试，开发可以直接修正命令、补充原因和预期结果。QA 从文档入口验证。跨模块重写另行规划。没有读者影响时，只在 Issue 留下核对依据。
+
 ## 提供的能力
 
 - `/iloop` 入口，可执行完整 RIPER 闭环、仅计划、验收、环境自检，或 `help`（输出用法速览 + 本地已安装版本）。
@@ -137,7 +143,7 @@ scripts/runtime-events.sh 可选的 fd3 NDJSON 运行事件输出
 scripts/integration.sh   由 git-ops.sh 加载的推送、PR、Release 与清理操作
 roles/                   Planner、Developer、Reviewer 的角色说明
 templates/               intake、spec、design、plan、verify-report 与阶段摘要模板
-references/              CLI 配置、接入、反馈、集成、运行时输出、思考方法与最少代码梯子
+references/              CLI 配置、接入、反馈、集成、运行时输出、思考方法、最少代码梯子与 Well-Docs
 test/                    shell 不变量测试与人工协议场景走查
 CHANGELOG.md             稳定版本变更记录
 docs/README.md           当前文档入口、维护检查与历史材料说明
@@ -147,7 +153,7 @@ docs/issues/<N>/         新阶段文档仅在远程 Issue 平台不可用时降
 
 ## 项目维护
 
-本仓库是静态 Skill 与 Bash 脚本，没有 Node 依赖安装或打包步骤。文档导航、全套测试命令及历史材料边界见 [docs/README.md](docs/README.md)。文档、脚本行为和发布版本应分别按其拥有的源文件核对；历史 Issue 计划不作为当前规范。
+本仓库是静态 Skill 与 Bash 脚本，没有 Node 依赖安装或打包步骤。文档导航、离线回归、真实冒烟前提及历史材料边界见 [docs/README.md](docs/README.md)。文档、脚本行为和发布版本应分别按其拥有的源文件核对；历史 Issue 计划不作为当前规范。
 
 ## 稳定版发布约定
 
