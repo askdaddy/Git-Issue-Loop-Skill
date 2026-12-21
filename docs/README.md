@@ -42,6 +42,19 @@
 
 离线套件使用临时仓库和模拟 CLI。[真实冒烟套件](../test/iloop-live-smoke-invariants.sh) 仍会检查跳过与失败的区别，随后输出 `SKIP live smoke`。退出码为零只说明本地检查通过。另按 `test/*.md` 走查协议场景，单独记录独立 Agent 端到端测试是否执行。
 
+### 单独检查 Issue 目标与标签响应
+
+[目标检查套件](../test/iloop-issue-target-clear-invariants.sh)把[同一份 Python 模拟器](../test/fixtures/issue_target_cli.py)复制为临时的 `gh`、`glab`、`tea`。在仓库根目录直接传入工具名和参数，即可查看模拟输出，无需登录或准备状态文件。以下命令只在本地运行。
+
+```bash
+python3 test/fixtures/issue_target_cli.py tea issues 42 --output json --fields index,url
+MODE=wrong-kind python3 test/fixtures/issue_target_cli.py tea issues 42 --output json --fields index,url
+python3 test/fixtures/issue_target_cli.py tea issues 42 --output json --fields labels
+bash test/iloop-issue-target-clear-invariants.sh
+```
+
+第一条应返回 `index` 为 `"42"`、`url` 以 `/issues/42` 结尾的对象。第二条故意省略 `index`，第三条返回空标签数组。还可用 `MODE=wrong-number` 模拟编号不符，或用 `MODE=extra-row` 返回两行对象。修改响应后运行最后一条，确认正常写入仍能通过，异常目标在写入前就被拒绝。
+
 ### 真实平台冒烟与发布
 
 只有已获授权并核实专用沙箱后，才按 [CLI 指南](../references/cli-setup.md#冒烟沙箱) 核对仓库归属与 origin。为单次命令指定沙箱，避免在终端长期导出变量。下例中的 `OWNER/iloop-smoke-SANDBOX` 须换成已核实的沙箱，禁止填写项目仓库。

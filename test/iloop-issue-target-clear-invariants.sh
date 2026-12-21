@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # #37 black-box type guards and explicit family repair. No live platform writes.
 set -euo pipefail
+unset PYTHONOPTIMIZE  # The URL checks and require() below use Python assertions.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$ROOT" <<'PY'
-import os,sys,tempfile,pathlib,subprocess,json
+import os,sys,tempfile,pathlib,subprocess,json,shutil
 root=pathlib.Path(sys.argv[1]); ops=root/'scripts/git-ops.sh'
 script_text=ops.read_text()
 target_fn=script_text.index('require_issue_target()')
@@ -17,66 +18,18 @@ assert '/-/merge_requests/' in glab_code, 'glab target matcher must still detect
 print('PASS glab target matcher covers Issues + Work Items + Merge Requests URLs')
 with tempfile.TemporaryDirectory() as td:
  w=pathlib.Path(td); bins=w/'bin';bins.mkdir()
- stub=r'''#!/usr/bin/env python3
-import os,sys,json,pathlib
-args=sys.argv[1:]; tool=pathlib.Path(sys.argv[0]).name
-state=pathlib.Path(os.environ['STATE']); calls=pathlib.Path(os.environ['CALLS']); changes=pathlib.Path(os.environ['CHANGES'])
-with calls.open('a') as f:f.write(json.dumps([tool,*args])+'\n')
-mode=os.environ.get('MODE','ok');target=os.environ.get('TARGET','issue')
-n=args[2] if tool!='tea' and len(args)>2 else (args[1] if len(args)>1 else '')
-if tool=='tea' and args[:2]==['login','list']:print('https://gitea.example.com user token');sys.exit()
-type_probe=(tool=='gh' and args[:2] in [['issue','view'],['pr','view']] and 'number,url' in args) or (tool=='glab' and args[:2]==['issue','view'] and '--jq' in args and '__ILOOP_LABELS_OK__' not in args[args.index('--jq')+1]) or (tool=='tea' and '--output' in args and 'json' in args and any('url' in a for a in args))
-if type_probe:
- if target=='unavailable':sys.exit(3)
- if tool=='gh' and args[0]=='pr' and target not in ['pr','pr-fallback']:sys.exit(1)
- if target=='pr-fallback' and tool=='gh' and args[0]=='issue':sys.exit(1)
- if tool=='tea':
-  if target=='unknown':print('unsupported output');sys.exit()
-  segment='issues' if target=='issue' else 'pulls'
-  if mode=='wrong-number':n='999'
-  if mode=='wrong-kind':
-   # JSON without an "index" field cannot be trusted as this issue.
-   print(json.dumps({'id': 1, 'title': 'no index field'}))
-  elif mode=='extra-row':
-   # Two objects: an ambiguous response must not be resolved to one issue.
-   print(json.dumps({'index': int(n), 'url': f'https://gitea.example.com/o/r/issues/{n}'}))
-   print(json.dumps({'index': 2, 'url': 'https://gitea.example.com/o/r/issues/2'}))
-  else:
-   print(json.dumps({'id': int(n) + 100, 'index': n, 'title': 'stub', 'state': 'open',
-                     'url': f'https://gitea.example.com/o/r/{segment}/{n}'}))
- else:
-  print('issue' if target=='issue' else ('pull-request' if target in ['pr','pr-fallback'] else 'unknown'))
- sys.exit()
-labels=state.read_text().splitlines()
-reading=(tool in ['gh','glab'] and args[:2]==['issue','view']) or (tool=='tea' and len(args)>1 and args[0]=='issues' and args[1]!='edit' and any('labels' in a for a in args))
-if reading:
- counter=pathlib.Path(os.environ['READS']);i=int(counter.read_text())+1;counter.write_text(str(i))
- if mode=='read-fail' or (mode=='readback-fail' and i>1):sys.exit(4)
- if tool=='gh':print('\n'.join(labels))
- elif tool=='glab':print('__ILOOP_LABELS_OK__');print('\n'.join(labels))
- else:print(json.dumps({'labels':[{'name':s} for s in labels]}))
- sys.exit()
-flags={'--remove-label':'remove','--unlabel':'remove','--remove-labels':'remove','--add-label':'add','--label':'add','--add-labels':'add'}
-for flag,operation in flags.items():
- if flag not in args:continue
- label=args[args.index(flag)+1]
- with changes.open('a') as f:f.write(json.dumps([operation,label])+'\n')
- if operation=='remove' and (mode=='delete-fail' or (mode=='delete-second' and len(changes.read_text().splitlines())==2)):sys.exit(7)
- if operation=='remove' and mode!='retained':labels=[s for s in labels if s!=label]
- if operation=='add' and label not in labels:labels.append(label)
- state.write_text(''.join(s+'\n' for s in labels));sys.exit()
-if tool=='tea' and args[:2]==['labels','list']:
- for s in ['p0','p1','p2','p3','riper-research','riper-plan','riper-execute','riper-review','riper-verified','riper-blocked','riper-retry-1']:print('│ 1 │ c0ffee │ '+s+' │ desc │')
-'''
+ stub=root/'test/fixtures/issue_target_cli.py'
  for name in ['gh','glab','tea']:
-  p=bins/name;p.write_text(stub);p.chmod(0o755)
+  p=bins/name
+  shutil.copyfile(stub,p)
+  p.chmod(0o755)
  repos={}
  for name,url in [('gh','https://github.com/o/r.git'),('glab','https://gitlab.com/o/r.git'),('tea','https://gitea.example.com/o/r.git')]:
   r=w/name;r.mkdir();subprocess.run(['git','init','-q',str(r)],check=True);subprocess.run(['git','-C',str(r),'remote','add','origin',url],check=True);repos[name]=r
  count=0
  def probe(tool,args,labels=(),role='planner',target='issue',mode='ok',event=False):
   for name,value in [('state',''.join(s+'\n' for s in labels)),('calls',''),('changes',''),('reads','0')]: (w/name).write_text(value)
-  env=dict(os.environ,PATH=str(bins)+os.pathsep+os.environ['PATH'],STATE=str(w/'state'),CALLS=str(w/'calls'),CHANGES=str(w/'changes'),READS=str(w/'reads'),TARGET=target,MODE=mode)
+  env=dict(os.environ,PATH=str(bins)+os.pathsep+os.environ['PATH'],ILOOP_FIXTURE_DIR=str(w),TARGET=target,MODE=mode)
   env.pop('GIT_OPS_ROLE',None);env.pop('ILOOP_EVENTS_FD',None)
   cmd=['/bin/bash',str(ops)]+(['--role',role] if role is not None else [])+args
   if event:
@@ -92,6 +45,23 @@ if tool=='tea' and args[:2]==['labels','list']:
   global count
   assert ok,(msg,cp.stdout if cp else '',cp.stderr if cp else '')
   count+=1
+ # A crashed or misrouted stub would also prevent writes. Check its actual
+ # responses before relying on the rejection cases below.
+ def tea_rows(mode):
+  cmd=[sys.executable,str(stub),'tea','issues','42','--output','json','--fields','index,url']
+  env=dict(os.environ,TARGET='issue',MODE=mode)
+  out=subprocess.check_output(cmd,cwd=w,env=env,text=True)
+  return [json.loads(line) for line in out.splitlines()]
+
+ normal, = tea_rows('ok')
+ require(normal.get('index') == '42' and normal['url'].endswith('/issues/42'), f'tea Issue metadata: {normal}')
+ wrong, = tea_rows('wrong-number')
+ require(wrong['index'] != '42' and wrong['url'].endswith('/issues/'+wrong['index']), 'tea wrong-number')
+ missing, = tea_rows('wrong-kind')
+ require('index' not in missing and missing['url'] == normal['url'], 'tea wrong-kind must omit index')
+ first, second = tea_rows('extra-row')
+ require(first['index'] == 42 and second['index'] != 42, 'tea extra-row must include the requested issue')
+
  keep=['riper-retry-2','riper-claimed','business','pinned']
  for tool in repos:
   for args in [['issue','priority','1','p2'],['issue','status','1','riper-plan'],['issue','retry','1','incr'],['issue','retry','1','reset'],['issue','priority','1','none'],['issue','status','1','none']]:
@@ -122,7 +92,10 @@ if tool=='tea' and args[:2]==['labels','list']:
    if mode=='read-fail':require(not wr,f'{tool} initial read failure no writes',cp)
    if mode=='delete-fail':require(len(wr)==1,f'{tool} no removal replay',cp)
   cp,l,wr,ca=probe(tool,['issue','retry','1','get'],['riper-retry-2'],target='unavailable')
-  require(cp.returncode==0 and cp.stdout.strip()=='2' and not any('number,url' in c or 'index,kind,url' in c for c in ca),f'{tool} retry get remains read-only',cp)
+  views=[c for c in ca if c[1] in ('issue','pr','issues')]
+  require(cp.returncode==0 and cp.stdout.strip()=='2' and not wr and views
+          and all('labels' in c or any('__ILOOP_LABELS_OK__' in arg for arg in c) for c in views),
+          f'{tool} retry get must only read labels: {views}',cp)
   for value in ['0','00','-1','1x','https://example.com/issues/1']:
    cp,l,wr,ca=probe(tool,['issue','priority',value,'p1'])
    require(cp.returncode!=0 and not wr and not ca,f'{tool} rejects malformed target {value}',cp)
@@ -138,6 +111,7 @@ if tool=='tea' and args[:2]==['labels','list']:
  evt=json.loads((w/'events').read_text());require(cp.returncode!=0 and evt['result']=='partial' and evt['side_effects']=='unknown' and len(wr)==2 and l=={'p1'},'confirmed earlier removal then failure reports partial without replay',cp)
  for mode in ['wrong-number','wrong-kind','extra-row']:
   cp,l,wr,ca=probe('tea',['issue','priority','1','p1'],mode=mode)
-  require(cp.returncode!=0 and not wr,'tea malformed typed metadata fails closed',cp)
+  require(cp.returncode!=0 and not wr and '无法确认 #1 是 Issue' in cp.stderr,
+          f'tea {mode} malformed typed metadata fails closed',cp)
  print(f'PASS {count} assertions: Issue type, scoped clearing, failure safety, events; gh/glab/tea fixtures')
 PY
