@@ -2286,7 +2286,7 @@ cmd_smoke_sandbox_create() {
   case "${plat}" in
     gh)
       scope="$(smoke_delete_scope)"
-      log_info "创建前检查：GitHub delete_repo=$scope（仅授权范围，不保证可删除仓库）。" >&2
+      log_info "创建前检查：GitHub delete_repo=${scope}（仅授权范围，不保证可删除仓库）。" >&2
       if [[ "$scope" != present && "$allow_residue" -ne 1 ]]; then
         log_error "无法确认清理权限，未创建沙箱。可用 smoke read，或明确接受残留后传 --allow-residue。"
         return 1
