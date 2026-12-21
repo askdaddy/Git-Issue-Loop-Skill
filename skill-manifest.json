@@ -16,6 +16,7 @@
       "templates/plan.md",
       "templates/verify-report.md",
       "references/cli-setup.md",
+      "references/browser-profile.md",
       "references/lazy-ladder.md",
       "scripts/check-update.sh",
       "references/feedback-loop.md",

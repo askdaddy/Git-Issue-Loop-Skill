@@ -115,6 +115,11 @@ and follow the usual Issue, plan and review process.
   once the work is clean and already merged upstream, and refuses rather than
   discards work otherwise; `guard <role> <N>` additionally verifies that the
   current branch really is `riper/<N>`.
+- [Chrome debugging profiles](references/browser-profile.md) (unreleased).
+  When the host supports it, iloop prefers the same dedicated profile for
+  each agent tool across projects and sessions. Use an isolated environment
+  for a clean start or conflicting sessions. Report any state the host cannot
+  confirm. This guidance leaves global settings unchanged.
 - Offline correction-only feedback: keep a cross-session queue outside the
   Skill installation, ask about reporting at loop completion / buffer suspend /
   exit when entries are pending, and submit only after per-entry authorization.

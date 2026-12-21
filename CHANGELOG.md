@@ -6,6 +6,13 @@ than `main`.
 
 ## [Unreleased]
 
+### Added
+
+- [Chrome profile guidance](references/browser-profile.md) for iloop (#107).
+  Prefer one dedicated profile per agent tool when supported. Isolate clean
+  starts and conflicting sessions, and document what QA could verify.
+  No global browser or tool settings change.
+
 ## [0.6.22] - 2026-12-21
 
 ### Added
