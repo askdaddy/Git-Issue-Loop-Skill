@@ -55,6 +55,10 @@ bash test/iloop-issue-target-clear-invariants.sh
 
 第一条应返回 `index` 为 `"42"`、`url` 以 `/issues/42` 结尾的对象。第二条故意省略 `index`，第三条返回空标签数组。还可用 `MODE=wrong-number` 模拟编号不符，或用 `MODE=extra-row` 返回两行对象。修改响应后运行最后一条，确认正常写入仍能通过，异常目标在写入前就被拒绝。
 
+### 真实平台只读检查
+
+已有 CLI 登录和可读 Issue 时，在项目工作树执行 `./scripts/git-ops.sh smoke read`，看到 `PASS smoke read` 表示已读取样本的详情、评论、目标类型和标签。无需建立沙箱。用 `smoke sandbox check` 查看清理权限提示，`smoke sandbox list` 盘点带标记的沙箱及历史候选。条件、失败判读与创建前检查见[冒烟沙箱](../references/cli-setup.md#冒烟沙箱)。
+
 ### 真实平台冒烟与发布
 
 只有已获授权并核实专用沙箱后，才按 [CLI 指南](../references/cli-setup.md#冒烟沙箱) 核对仓库归属与 origin。为单次命令指定沙箱，避免在终端长期导出变量。下例中的 `OWNER/iloop-smoke-SANDBOX` 须换成已核实的沙箱，禁止填写项目仓库。

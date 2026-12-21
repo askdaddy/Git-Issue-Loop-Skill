@@ -109,7 +109,10 @@ Commands:
   git-ops.sh labels init                            初始化标签体系（4 优先级 + 7 状态 + 3 重试 + 1 认领，幂等）
   git-ops.sh guard <role> [num]                    可写区域越界自检（提交前必跑；role=planner|developer|reviewer；
                                                     num=Issue 编号，给出时额外校验当前分支是否为 riper/<num>）
-  git-ops.sh smoke sandbox create [--name <n>]      创建一次性冒烟沙箱仓库（默认名含 iloop-smoke-<UTC>）
+  git-ops.sh smoke read [N]                         只读验证当前仓库（默认从列表选取 Issue）
+  git-ops.sh smoke sandbox check                    只读检测 GitHub delete_repo 授权范围
+  git-ops.sh smoke sandbox list                     只读列出带标记的沙箱和待核实候选
+  git-ops.sh smoke sandbox create [--name <n>] [--allow-residue]  创建私有沙箱（GitHub 缺少或无法确认删除范围时默认停止）
   git-ops.sh smoke sandbox delete <repo> --yes      删除沙箱（须 --yes，且名字须含 iloop-smoke）
   git-ops.sh smoke require-origin <dir> <沙箱>      校验 <dir> 的 origin 指向沙箱，否则失败（防误落真实仓库）
   git-ops.sh workspace status                       报告工作区隔离状态（主/linked、分支、归属 Issue、worktree 清单）
@@ -713,7 +716,7 @@ cmd_issue_list() {
   fi
 
   local raw
-  raw="$(raw_issue_list "${state}")"
+  raw="$(raw_issue_list "${state}")" || return 1
   if [[ -z "${raw}" ]]; then
     log_info "（无 state='${state}' 的 Issue）"
     return 0
@@ -819,7 +822,10 @@ cmd_issue_get() {
     glab) reader=(glab issue view "${num}") ;;
     tea) reader=(tea_cmd issues "${num}") ;;
   esac
-  if ! "${reader[@]}"; then
+  if [[ "${3:-}" == smoke-read ]]; then
+    # Consume the full body without displaying it. Comments alone cannot prove a body was read.
+    "${reader[@]}" | awk 'NF {seen=1} END {exit !seen}' || return 1
+  elif ! "${reader[@]}"; then
     log_error "Issue 正文读取失败，停止；不得依据部分输出修正标签。"
     return 1
   fi
@@ -1874,6 +1880,7 @@ cmd_doctor() {
     print_auth_guide "${plat}"
     exit 1
   fi
+  _AUTH_OK_CLI="$plat"
   log_info "${plat} 授权正常，可以开始 RIPER 闭环。"
 
   # 标签体系就绪检查（缺标签必然导致 issue priority/status 报 'p0' not found 而闭环失败）
@@ -1894,6 +1901,8 @@ cmd_doctor() {
 
   if [[ -z "${missing}" ]]; then
     log_info "标签体系就绪：${total}/${total}（优先级 4 + 状态 7 + 重试 3 + 认领 1）。"
+  elif [[ "${1:-}" == "smoke-read" ]]; then
+    log_info "内置标签不完整，仅验证读取，未初始化标签。"
   else
     log_error "标签体系不完整，缺失以下标签："
     printf '%s' "${missing}" >&2
@@ -2144,12 +2153,121 @@ _smoke_default_host() {
 # 沙箱名必须含此标识，且不得等于真实仓库名（C3）。
 SMOKE_MARKER="iloop-smoke"
 
+SMOKE_DESCRIPTION="Created by iloop smoke sandbox"
+
+# Do not invoke the live (write) suite or bootstrap labels, even if a sandbox is set.
+cmd_smoke_read() {
+  local num="${1:-}" listing sample
+  if [[ $# -gt 1 || ( $# -eq 1 && ! "$num" =~ ^[1-9][0-9]*$ ) ]]; then
+    log_error "用法：smoke read [正整数 Issue 编号]"
+    return 1
+  fi
+  cmd_doctor smoke-read
+  listing="$(cmd_issue_list --state all 2>/dev/null)" || { log_error "只读冒烟：Issue 列表读取失败。"; return 1; }
+  sample="$(printf '%s\n' "$listing" | awk '/^#[1-9][0-9]*[[:space:]]/ && !n {n=substr($1,2)} END {print n}')"
+  if [[ -z "$sample" ]]; then
+    log_error "只读冒烟未完成：列表为空或格式不支持，无法验证 Issue 样本。"
+    return 1
+  fi
+  num="${num:-$sample}"
+  # Hide issue contents and comments. Validate the machine-readable identity and
+  # labels separately: an unexpected text format can still exit successfully.
+  if ! cmd_issue_get "$num" --strict smoke-read </dev/null >/dev/null 2>&1; then
+    log_error "只读冒烟：#$num 详情或评论读取失败。"
+    return 1
+  fi
+  require_issue_target "$num" || return 1
+  raw_issue_labels "$num" >/dev/null || { log_error "只读冒烟：#$num 标签读取失败。"; return 1; }
+  log_info "PASS smoke read：列表、#$num 详情、评论、目标类型和标签读取通过，无写入。"
+}
+
+# Only the granted-scope header describes the active request. Never dump headers,
+# account listings or token material. No header is common for fine-grained tokens.
+smoke_delete_scope() {
+  local scope
+  if ! scope="$(gh api user --include --silent 2>/dev/null | awk '
+    tolower($1) == "x-oauth-scopes:" {
+      sub(/^[^:]+:/, "")
+      gsub(/[[:space:]]/, "")
+      if (length($0)) print (("," $0 ",") ~ /,delete_repo,/ ? "present" : "missing")
+    }')"; then
+    scope=unknown
+  fi
+  case "$scope" in
+    present|missing) printf '%s\n' "$scope" ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+cmd_smoke_sandbox_check() {
+  [[ $# -eq 0 ]] || { log_error "用法：smoke sandbox check"; return 1; }
+  local plat
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  if [[ "$plat" == gh ]]; then
+    log_info "GitHub delete_repo=$(smoke_delete_scope)（仅授权范围，不保证可删除仓库）。"
+  else
+    log_info "$plat 不适用 GitHub delete_repo，请单独核实清理权限。"
+  fi
+}
+
+# Return owner/repo<TAB>description. Keep pages separate until the CLI has
+# succeeded, and reject repeated pages from clients that ignore --page.
+smoke_repo_rows() {
+  local plat="$1" page=1 rows previous=""
+  if [[ "$plat" == gh ]]; then
+    gh api 'user/repos?affiliation=owner&per_page=100' --paginate \
+      --jq '.[] | select(.name | contains("iloop-smoke")) | [.full_name, (.description // "")] | @tsv'
+    return
+  fi
+  while :; do
+    if [[ "$plat" == glab ]]; then
+      rows="$(glab repo list --mine --page "$page" --per-page 50 --output json \
+        --jq '.[] | [.path_with_namespace, (.description // "")] | @tsv')" || return 1
+    else
+      rows="$(tea repos list --page "$page" --limit 50 --output tsv --fields owner,name,description |
+        awk -F '\t' '
+          NR == 1 { if (tolower($1) != "owner" || tolower($2) != "name") exit 1; next }
+          NF { if (NF < 2) exit 1; print $1 "/" $2 "\t" $3 }
+        ')" || return 1
+    fi
+    [[ -n "$rows" ]] || return 0
+    [[ "$rows" != "$previous" ]] || return 1
+    printf '%s\n' "$rows"
+    previous="$rows"
+    page=$((page+1))
+  done
+}
+
+cmd_smoke_sandbox_list() {
+  [[ $# -eq 0 ]] || { log_error "用法：smoke sandbox list"; return 1; }
+  local plat matches
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  # Never print unrelated repository names, arbitrary descriptions or partial results.
+  if ! matches="$(smoke_repo_rows "$plat" 2>/dev/null | awk -F '\t' -v tag="$SMOKE_DESCRIPTION" -v marker="$SMOKE_MARKER" '
+    NF {
+      if (NF < 2 || $1 !~ /^[[:alnum:]_.-]+(\/[[:alnum:]_.-]+)+$/) exit 1
+      n = split($1, path, "/")
+      if (index(path[n], marker)) print ($2 == tag ? "marked" : "candidate") "\t" $1
+    }')"; then
+    log_error "无法完整盘点 $plat 沙箱，读取失败或格式不受支持。"
+    return 1
+  fi
+  if [[ -n "$matches" ]]; then
+    printf '%s\n' "$matches"
+  else
+    log_info "当前 $plat 查询范围内未发现沙箱或候选。"
+  fi
+}
+
 cmd_smoke_sandbox_create() {
-  local name="" plat owner full ts
+  local name="" plat owner full ts scope allow_residue=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --name) [[ $# -ge 2 ]] || { log_error "--name 需要参数。"; exit 1; }; name="$2"; shift 2 ;;
-      *) log_error "未知参数：'$1'（合法：--name <n>）。"; exit 1 ;;
+      --allow-residue) allow_residue=1; shift ;;
+      *) log_error "未知参数：'$1'（合法：--name <n> / --allow-residue）。"; exit 1 ;;
     esac
   done
   if [[ -z "${name}" ]]; then
@@ -2157,7 +2275,8 @@ cmd_smoke_sandbox_create() {
     name="${SMOKE_MARKER}-${ts}"
   fi
   case "${name}" in
-    *"${SMOKE_MARKER}"*) ;;
+    *"${SMOKE_MARKER}"*)
+      [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ ]] || { log_error "沙箱名须为单个仓库名。"; exit 1; } ;;
     *) log_error "沙箱名必须含 '${SMOKE_MARKER}'：'${name}'。"; exit 1 ;;
   esac
 
@@ -2166,24 +2285,34 @@ cmd_smoke_sandbox_create() {
 
   case "${plat}" in
     gh)
+      scope="$(smoke_delete_scope)"
+      log_info "创建前检查：GitHub delete_repo=$scope（仅授权范围，不保证可删除仓库）。" >&2
+      if [[ "$scope" != present && "$allow_residue" -ne 1 ]]; then
+        log_error "无法确认清理权限，未创建沙箱。可用 smoke read，或明确接受残留后传 --allow-residue。"
+        return 1
+      fi
       owner="$(gh api user --jq .login 2>/dev/null)" || { log_error "无法读取 gh 账号，不能建沙箱。"; exit 1; }
       [[ -n "${owner}" ]] || { log_error "无法读取 gh 账号，不能建沙箱。"; exit 1; }
       full="${owner}/${name}"
-      gh repo create "${full}" --private --add-readme >/dev/null 2>&1 \
+      gh repo create "${full}" --private --add-readme --description "$SMOKE_DESCRIPTION" >/dev/null 2>&1 \
         || { log_error "gh repo create 失败：${full}"; exit 1; }
       ;;
     glab)
-      owner="$(glab api user 2>/dev/null | sed -n 's/.*"username":"\([^"]*\)".*/\1/p' | head -n 1)"
+      log_info "glab 不适用 GitHub delete_repo，请单独核实清理权限。" >&2
+      owner="$(glab api user 2>/dev/null | sed -n 's/.*"username"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
       [[ -n "${owner}" ]] || { log_error "无法读取 glab 账号，不能建沙箱。"; exit 1; }
       full="${owner}/${name}"
-      glab repo create "${full}" --private >/dev/null 2>&1 \
+      glab repo create "${full}" --private --skipGitInit --description "$SMOKE_DESCRIPTION" >/dev/null 2>&1 \
         || { log_error "glab repo create 失败：${full}"; exit 1; }
       ;;
     tea)
-      tea_cmd repos create --name "${name}" --private --init >/dev/null 2>&1 \
-        || { log_error "tea repos create 失败：${name}"; exit 1; }
-      full="$(compute_repo_slug 2>/dev/null)" || full="${name}"
-      full="$(printf '%s' "${full}" | sed "s|/[^/]*$|/${name}|")"
+      log_info "tea 不适用 GitHub delete_repo，请单独核实清理权限。" >&2
+      # repos create uses the logged-in user, not the owner of the current project.
+      owner="$(tea api user 2>/dev/null | sed -n 's/.*"login"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+      [[ "$owner" =~ ^[a-zA-Z0-9_.-]+$ ]] || { log_error "无法读取 tea 账号，不能建沙箱。"; exit 1; }
+      full="${owner}/${name}"
+      tea repos create --name "$name" --private --init --description "$SMOKE_DESCRIPTION" >/dev/null 2>&1 \
+        || { log_error "tea repos create 失败：$name"; exit 1; }
       ;;
     *) log_error "未知平台，不能建沙箱。"; exit 1 ;;
   esac
@@ -2680,18 +2809,21 @@ main() {
       local ssub="$1"
       shift
       case "${ssub}" in
+        read) cmd_smoke_read "$@" ;;
         sandbox)
           [[ $# -ge 1 ]] || usage
           local saction="$1"
           shift
           case "${saction}" in
+            check) cmd_smoke_sandbox_check "$@" ;;
+            list) cmd_smoke_sandbox_list "$@" ;;
             create) cmd_smoke_sandbox_create "$@" ;;
             delete) cmd_smoke_sandbox_delete "$@" ;;
-            *) log_error "未知 smoke sandbox 动作：'${saction}'（合法：create delete）。"; exit 1 ;;
+            *) log_error "未知 smoke sandbox 动作：'${saction}'（合法：check list create delete）。"; exit 1 ;;
           esac
           ;;
         require-origin) cmd_smoke_require_origin "$@" ;;
-        *) log_error "未知 smoke 动作：'${ssub}'（合法：sandbox require-origin）。"; exit 1 ;;
+        *) log_error "未知 smoke 动作：'${ssub}'（合法：read sandbox require-origin）。"; exit 1 ;;
       esac
       ;;
     workspace)

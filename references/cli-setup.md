@@ -182,16 +182,30 @@ Token 获取：Gitea/Forgejo → Settings → Applications → **Generate New To
 
 ## 冒烟沙箱
 
-对真实平台执行写操作的冒烟必须只落在**一次性沙箱仓库**上，而那需要你先授权建立：
+### 在已有仓库验证读取
+
+进入项目工作树，用已经登录对应平台的 CLI 执行。以下命令无需创建仓库、修改授权或设置 `ILOOP_SMOKE_REPO`，也不会触发写冒烟。
 
 ```bash
-./scripts/git-ops.sh smoke sandbox create [--name <n>]   # 建私有沙箱，输出 owner/repo
-./scripts/git-ops.sh smoke sandbox delete <repo> --yes   # 用完删除
-./scripts/git-ops.sh smoke require-origin <dir> <沙箱>   # 运行前硬闸
+./scripts/git-ops.sh smoke read
+./scripts/git-ops.sh smoke sandbox check
+./scripts/git-ops.sh smoke sandbox list
 ```
 
-- 默认名带 `iloop-smoke-<UTC>`；`--name` 也必须含 `iloop-smoke`，否则拒绝。
-- `delete` 必须显式 `--yes`，且名字含 `iloop-smoke`；真实仓库名一律拒绝，防误删。
-- **`require-origin` 是硬闸**：fixture 的 `origin` 不指向沙箱时直接失败，绝不回退到真实仓库。缺这道闸时，fixture 临时目录被清理后 `origin` 回退，诊断命令改掉了真实 Issue（#87）。
-- 删除仓库需要额外 scope：GitHub 的 token 通常只有 `repo`，删除还要 `delete_repo`；缺失时 `delete` 会给出 `gh auth refresh -h github.com -s delete_repo`，残留沙箱须手工清理。
-- glab / tea 的实跑尚未验证；本节的命令按平台路由，但不保证 glab 侧已实测。
+- `smoke read` 检查平台路由、授权和标签列表，从包含关闭项的 Issue 列表选取样本。也可以用 `smoke read 42` 指定当前项目中的 Issue。它读取详情和评论，核对目标类型和标签格式。只显示检查结果和编号。内置标签缺失时仅提示，普通 `doctor` 仍要求标签齐全。只有看到 `PASS smoke read` 才表示读取验证完成。空列表、格式不支持、目标为 PR 或读取失败均非零退出。该检查不能证明写权限。
+- `smoke sandbox check` 在 GitHub 显示 `delete_repo=present`、`missing` 或 `unknown`。它只看当前请求的[已授权范围](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)，不显示凭据。无可用范围信息（例如细粒度凭据）或请求失败时返回 `unknown`。即便有此范围，[删除仓库](https://docs.github.com/en/rest/repos/repos#delete-a-repository)还受仓库权限与组织策略约束。GitLab、Gitea 和 Forgejo 须单独核实清理权限。
+- `smoke sandbox list` 分页读取当前 CLI 身份可见的仓库。GitHub 限本人拥有的仓库，GitLab 使用 `--mine`，tea 使用当前登录可访问的仓库。只显示名称含 `iloop-smoke` 的仓库。新建时在描述写入 `Created by iloop smoke sandbox`，描述匹配显示 `marked`，历史同名或描述已改的显示 `candidate`。标记可复制，删除前应另行核实归属。仓库改名、转移或不可见会影响结果。查询失败时非零退出，不能据此判断没有残留。
+
+### 需要验证写入时
+
+先取得建立私有沙箱的授权。GitHub 创建前会再次检查删除范围，结果写入标准错误。`missing` 或 `unknown` 时默认停止。只有明确接受可能需手工清理或保留仓库，才可给创建命令加 `--allow-residue`。该选项不改变权限。其他平台仅提示，未实测远端建删。
+
+```bash
+./scripts/git-ops.sh smoke sandbox create
+# 创建成功后，使用实际输出的 owner/repo 替换示例值
+./scripts/git-ops.sh smoke require-origin /path/to/fixture OWNER/iloop-smoke-SANDBOX
+```
+
+- 默认名为 `iloop-smoke-<UTC>`。用 `--name` 指定时建议以 `iloop-smoke` 开头，便于满足删除保护。
+- **写入前必须执行 `require-origin`**。fixture 的 origin 缺失或不匹配就停止，绝不回退到项目仓库。#87 曾因临时目录被清理导致诊断命令改动真实 Issue。
+- 单独确认清理目标并获得删除授权后，才运行 `./scripts/git-ops.sh smoke sandbox delete OWNER/iloop-smoke-SANDBOX --yes`。命令保留显式确认和名称检查。若失败，用只读清单复核，不自动提权或重试。
