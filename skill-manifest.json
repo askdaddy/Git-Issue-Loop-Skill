@@ -29,7 +29,8 @@
       "references/contribution-intake.md",
       "templates/intake.md",
       "references/thinking-methods.md",
-      "references/well-docs.md"
+      "references/well-docs.md",
+      "references/docs-audit.md"
     ]
   },
   "distribution": {

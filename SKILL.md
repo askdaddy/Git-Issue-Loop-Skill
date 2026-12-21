@@ -10,7 +10,8 @@ description: >-
   Agent Persona（PM=planner / developer / QA=reviewer）。启动时按 Issue 的 RIPER
   状态分发角色，0 帧切入当前阶段，而不是总从研究起手。一次有效调用后会话进入粘性
   buffer：中途提问、等待确认或报告阻塞都不退出，只有用户显性要求退出才离开。
-  每会话对照官方仓库最高稳定 tag 检查 Skill 是否有更新，有则询问用户是否升级，不得自行切换。
+  /iloop docs 可独立只读盘点项目文档，/iloop docs align 预览选中的修复。
+  进入闭环时每会话对照官方仓库最高稳定 tag 检查 Skill 是否有更新，有则询问用户是否升级，不得自行切换。
 ---
 
 # iloop（git-issue-loop）：Issue 驱动的 RIPER 研发闭环
@@ -46,18 +47,23 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 - **版本号来源**：以**当前 `SKILL.md` 所在目录**为 Skill 根（默认 `~/.agents/skills/iloop`，**非**目标项目仓库），现场执行 `git -C <Skill根> describe --tags --exact-match HEAD`（与 `check-update.sh` 的 `LOCAL_REF` 同算法）；失败兜底显示 `untagged (<short-sha>)`（`git -C <Skill根> rev-parse --short HEAD`）。**纯本地、不联网**，**不**把 `skill-manifest.json` 的 `skill.version` 当作已安装版本。
 - **边界**：help 只展示**本地版本**；「检查更新 / 有没有新版」走 §3.0 的 `check-update.sh`（联网对比最高稳定 tag），二者不混。
 
+**独立文档盘点**。显性退出和帮助优先。仅当命令以独立词 `/iloop docs` 开头时，先于自检、编号分发和目标登记，按[盘点指南](references/docs-audit.md)处理。
+
+- `/iloop docs` 等价于 `/iloop docs audit`。`audit` 后可限定范围，`#42` 等编号只作证据线索。`/iloop docs align D1 D3` 仅预览所选发现，未指定时先问选哪项。未知子命令只提示用法。普通目标提及 docs 或路径 `docs/…` 沿用原分发。
+- 盘点和预览只读，在对话中报告后停止。无需平台 CLI，不跑更新检查、doctor 或 `labels init`，不加载新角色、认领、建票、写评论或落盘。明确授权的修复另按指南交回普通闭环。
+
 **目标直入（Goal Bootstrap）**：当 `/iloop` 参数（或自然语言意图）是一句**目标描述**而非 Issue 编号时，进入 §3.1 [G] 目标登记阶段：PM 将目标结构化为 Issue 草稿、经用户确认后创建并设置优先级，再经 §3.0.1 分发进入闭环（新建 Issue 状态为 `riper-research`，故落入 [R]）。触发示例："我要实现 X"、"从零做一个 X"、"新目标：X"。
 
 ### 会话 buffer（粘性工作流，一次进入、全程有效）
 
 **语义**：一次**有进入闭环意图的有效调用**会把当前会话置入 iloop buffer；即使随后停在 doctor/授权、自动挑选确认、草稿确认或阻塞报告，也只算**挂起**。buffer 是会话级的**粘性状态**，不是新的 RIPER 阶段，也不落盘：它只规定「此后每条用户消息先按 iloop 解释」。Agent 因提问、等待确认或报告阻塞而结束本轮，不是退出；只有用户**显性要求退出**才离开。
 
-**进入条件（任一）**：裸 `/iloop`、`/iloop <编号|目标|阶段意图>`、自然语言闭环触发（"落地 issues"、"推进迭代"、"从零做一个 X" 等）。**不进入**：`/iloop help`，以及独立发起的仅 doctor / 仅检查更新等一次性请求；help 不激活 buffer。buffer 已激活时，help 只输出速览并保持当前挂起态，不清空、不改 Issue。
+**进入条件（任一）**：裸 `/iloop`、`/iloop <编号|目标|阶段意图>`、自然语言闭环触发（"落地 issues"、"推进迭代"、"从零做一个 X" 等）。**不进入**：`/iloop help`、`/iloop docs` 系列，以及独立发起的仅 doctor / 仅检查更新等一次性请求；help 不激活 buffer。buffer 已激活时，help 只输出速览并保持当前挂起态，不清空、不改 Issue。
 
 **每条用户消息的处理顺序（buffer 激活时逐条执行，不得跳过）**：
 
 1. **退出判定（最高优先）**：命中显性退出（`/iloop exit`、`/iloop stop`、`退出 iloop`、`结束 iloop`、`exit iloop`，或语义明确的"不跑闭环了 / 退出闭环"）→ 执行下方退出协议；正在执行的单步命令可以收尾，但不再进入下一步或新阶段。未命中则继续。
-2. **恢复判定**：若上一轮以提问、等待确认或阻塞报告结束，本条消息**优先视为对挂起点的回答**。回到同一 Issue、同一阶段、同一角色、同一执行范围，从中断的那一步继续；不得把它当成新的独立请求。已通过且环境未变的 doctor / `check-update` / `labels init` / 启动分发不重复；若挂起点本身就是等待环境、授权或升级决定，则恢复动作就是重跑对应检查或继续该询问。
+2. **恢复判定**：独立的 `/iloop docs` 请求按只读问题处理，答后保留原挂起点，不把范围、编号或示例当成回答或授权。若后续答复指向不明，先区分原挂起点与盘点建议。处理其他输入时，若上一轮以提问、等待确认或阻塞报告结束，本条消息**优先视为对挂起点的回答**。回到同一 Issue、同一阶段、同一角色、同一执行范围，从中断的那一步继续；不得把它当成新的独立请求。已通过且环境未变的 doctor / `check-update` / `labels init` / 启动分发不重复；若挂起点本身就是等待环境、授权或升级决定，则恢复动作就是重跑对应检查或继续该询问。
    - 恢复前做一次廉价核对：有 Issue 时执行 `issue get <N> --strict`。远端阶段、认领或终态已变化（他人推进、被关闭或抢占）时不盲目续跑，先报告差异，再按 §3.0.1 重新分发。
    - 角色文件已不在上下文（长会话或压缩后）时，先重读对应 `roles/*.md`（进入 [I]/[P]/[E]/[R]审查 时连同 `references/lazy-ladder.md`）；阶段未变不重复写状态标签。
 3. **内容归类**：一条消息可同时含多类内容——先提取对挂起项的答复并执行，再回答其余只读部分，最后回到挂起点。
@@ -120,7 +126,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 - **Issue 来源标记**：经 `git-ops.sh issue create` 创建的 Issue，正文末尾自动追加**可见**来源标记（Skill 仓库 URL、版本、短 SHA、角色、入口、UTC 时间）；无需手工写入。标记是来源说明，不是身份认证；缺失不改变 intake、阶段保护或权限判定。
 - **降级落盘位置**：`docs/issues/<N>/`（intake.md / spec.md / design.md / plan.md / verify-report.md），基于 `templates/` 填充，仅当远程 Issue 不可用时使用；用户显性指定时以用户为准。
 - **测试脚本位置**：QA 的黑盒测试脚本默认落 `test/`；用户显性指定时以用户为准。
-- **平台操作**：Issue / PR / Release 经 `scripts/git-ops.sh` 执行，禁止直接调用 `gh` / `glab` / `tea`。加载角色后的操作必须携带 `--role <当前角色>`；无角色入口仅可执行自检、标签初始化与分发所需只读命令，不为通过权限检查伪造角色。本地 Git 读写与经授权的 tag 操作按对应阶段执行。脚本按 §1.1 权限矩阵与 §1.2 标签体系硬性校验。子命令清单：`issue list|get|comment|create|close|reopen|priority|status|retry|claim|label`、`labels init`、`guard <role> [N]`、`workspace status|start|finish`、`smoke read`、`smoke sandbox check|list|create|delete`、`smoke require-origin`、`integration push|pr-list|pr-view|pr-create|release-view|release-create`、`platform`、`doctor`。
+- **平台操作**：Issue / PR / Release 经 `scripts/git-ops.sh` 执行，禁止直接调用 `gh` / `glab` / `tea`。加载角色后的操作必须携带 `--role <当前角色>`；无角色入口仅可执行自检、标签初始化与分发所需只读命令，独立文档盘点可按需只读 `issue list` 和 `issue get <N> --strict`。不为通过权限检查伪造角色。本地 Git 读写与经授权的 tag 操作按对应阶段执行。脚本按 §1.1 权限矩阵与 §1.2 标签体系硬性校验。子命令清单：`issue list|get|comment|create|close|reopen|priority|status|retry|claim|label`、`labels init`、`guard <role> [N]`、`workspace status|start|finish`、`smoke read`、`smoke sandbox check|list|create|delete`、`smoke require-origin`、`integration push|pr-list|pr-view|pr-create|release-view|release-create`、`platform`、`doctor`。
 - **工作区隔离（并行会话必须遵守）**：一 Issue 一 worktree 一分支。开工前先 `./scripts/git-ops.sh workspace start <N>`，脚本会在**仓库外** `../.iloop-worktrees/<repo>/<N>` 建 worktree 并挂 `riper/<N>` 分支。基分支恒为 `origin/<默认分支>`，**不基于本地分支**——本地分支可能带着别的会话尚未推送的提交。已经在 linked worktree 内时**不嵌套创建**，只把当前工作区规范化到 `riper/<N>`（detached HEAD 就地挂分支并保留原提交）。收尾用 `workspace finish <N>`（仅当工作区干净且已合并进 `origin/<默认分支>`，否则拒绝清理）；推送 / PR 属集成阶段，见 references/integration.md；默认不自动合并。
 - **冒烟必须固定 origin（环境级）**：任何对真实平台执行写操作的冒烟，必须先 `smoke require-origin <fixture> <沙箱>`；该守卫的 origin 不匹配即失败，**不得回退到真实仓库**（#87 事故：fixture 临时目录被清理后 origin 回退，诊断命令改掉了真实 Issue）。只验证读取时在已有仓库运行 `smoke read [N]`，无需初始化标签。写冒烟须另获授权，按[冒烟沙箱](references/cli-setup.md#冒烟沙箱)检查清理条件，分别确认创建和删除。
 - **认领互斥（并行会话必须遵守）**：`workspace start <N>` 成功（先过同机 `riper/<N>` 分支快失败这道硬闸）后，立即 `./scripts/git-ops.sh issue claim <N> claim` 写远端认领信号（`riper-claimed` 标签 + 审计评论），使其他会话的自动挑选跳过本 Issue；若 `claim` 报告"已被认领"则**不抢占**，停下交回用户。释放在闭环终态执行（见 §3.7）。认领是尽力而为信号、非硬锁（详见 §1.2(4)）。
@@ -134,7 +140,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 **Well-Docs 默认随研发执行，无需用户提醒。** 每轮从目标读者出发，检查他们能否从项目入口找到准确说明，理解适用条件与原因，并完成任务。Issue 保留决策过程、计划、进度和验收证据。项目文档只保留可复用且有依据的内容，不复制阶段产物，不改写历史报告、已发布记录或旧决策原文。
 
-按当前阶段查阅 [Well-Docs 维护方法](references/well-docs.md)。用户纠正、解决难题、QA 失败或反复返工、多票涉及同一模块时，立即复查相关知识缺口。按需更新、补充、提炼、对齐、精简、验证。只处理当前范围，不为留痕制造改动或独立报告。
+按当前阶段查阅 [Well-Docs 维护方法](references/well-docs.md)。用户纠正、解决难题、QA 失败或反复返工、多票涉及同一模块时，立即复查相关知识缺口。按需更新、补充、提炼、对齐、精简、验证。只处理当前范围，不为留痕制造改动或独立报告。日常 L1/L2 不加载专项盘点指南，不自动扩展到全仓。
 
 | 时机 | 责任与证据 |
 |---|---|
@@ -289,7 +295,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 ### 3.0 前置自检（每轮循环开始前）
 
-先按 §**会话 buffer** 协议判定显性退出或挂起恢复；两者都不命中时，再识别 §3.0.1 第0层的调用意图并执行本节。help 直接本地应答并停止；仅检查更新只运行 check-update；仅 doctor 完成诊断后停止，不初始化标签。复核/建议类请求只读回答，不自动当新目标建票；用户授权开票后才进入 [G]。进入 Issue 闭环才执行下列完整前置流程。doctor 因缺标签失败时，先确认 CLI/授权成功，再执行 labels init 并重跑 doctor；其他失败不得用初始化标签掩盖。
+先按 §**会话 buffer** 协议判定显性退出或挂起恢复；两者都不命中时，再识别 §3.0.1 第0层的调用意图并执行本节。help 直接本地应答并停止。独立 `/iloop docs` 请求按第 0 层只读处理后停止，不执行下列自检。仅检查更新只运行 check-update；仅 doctor 完成诊断后停止，不初始化标签。复核/建议类请求只读回答，不自动当新目标建票；用户授权开票后才进入 [G]。进入 Issue 闭环才执行下列完整前置流程。doctor 因缺标签失败时，先确认 CLI/授权成功，再执行 labels init 并重跑 doctor；其他失败不得用初始化标签掩盖。
 
 1. **Skill 更新检查（先于 doctor；本会话尚未执行过时）**：以**当前加载的 `SKILL.md` 所在目录**为 Skill 根（默认 `~/.agents/skills/iloop`，不是目标项目仓库根），执行：
    `bash <Skill根>/scripts/check-update.sh`
@@ -306,7 +312,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 ### 3.0.1 启动分发（Dispatch，无角色）
 
-doctor / `labels init` 通过后、加载任何角色之前执行。本层是协议查表，不是第四个 Persona：路由判断不读业务代码、不写 spec、不为了「看看该不该调研」而预加载 PM。判定需要第三方接入时，先完成接入路由分发，再进入 PM 前置查证，完成后返回普通分发。
+第 0 层先分类。进入 Issue 闭环时，在 doctor / `labels init` 通过后、加载任何角色之前执行第 1 层。本层是协议查表，不是第四个 Persona：路由判断不读业务代码、不写 spec、不为了「看看该不该调研」而预加载 PM。判定需要第三方接入时，先完成接入路由分发，再进入 PM 前置查证，完成后返回普通分发。
 
 **状态先后（用于「更早」比较）**：
 
@@ -322,6 +328,8 @@ doctor / `labels init` 通过后、加载任何角色之前执行。本层是协
 |------|------|
 | 显性退出（`/iloop exit`、`/iloop stop`、`退出 iloop`、`结束 iloop`、`exit iloop`） | 按 buffer 退出协议输出交接摘要后停止：不改 Issue 状态、不自动关闭、不自动释放认领 |
 | help / 用法 / 版本（`/iloop help`、`--help`、`-h`、「帮助 / 用法 / 怎么用 / 什么版本」） | 输出精简用法速览 + 本地版本号后**停止**：不加载角色、不进 RIPER 循环、不改 Issue 状态 |
+| `/iloop docs` 或 `/iloop docs audit [范围]` | 只读盘点后停止，保留原挂起点 |
+| `/iloop docs align [发现编号]` | 只读预览后停止，未选时先询问 |
 | 一句新目标（无 Issue 编号） | §3.1 `[G]`，然后加载 PM |
 | 明确 pr N / mr N / 贡献 PR URL | 按贡献接入协议分发 PM；确认仓库与目标类型，不传入 Issue 命令 |
 | 编号 /「落地 #N」 | 对该 N 进入第 1 层 |
@@ -534,6 +542,8 @@ Agent 在启动/分发、阶段交接、暂停、恢复、结束时按 [阶段�
 ```
 /iloop                        → 自动挑选：doctor 自检后按 p0→p3（同键编号升序）挑出最该处理的 1 个 open Issue，呈报候选/理由/跳过项待用户确认，再按 §3.0.1 第 1 层推进该单完整闭环
 /iloop help                   → 输出技能用法（精简速览）+ 版本号（Skill 根 git describe），随即终止：不加载角色、不进循环；不激活 buffer
+/iloop docs audit docs/       → 限定目录只读盘点，省略 audit 和范围则从项目入口开始
+/iloop docs align D1          → 预览本轮发现 D1 的修复，实际修改另需明确授权
 /iloop exit                   → 显性退出 buffer（等价 /iloop stop、退出 iloop、结束 iloop）：输出交接摘要后恢复正常会话，不关 Issue、不自动释放认领
 /iloop pr 123 / /iloop mr 123 → 外部贡献只读查证与关联需求，不将贡献编号当 Issue
 /iloop 我要实现 XXX            → 目标直入：[G] 登记（草稿经确认后建 Issue 并设优先级）→ 分发后落入 [R] 再闭环
