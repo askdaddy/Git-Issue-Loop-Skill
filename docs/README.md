@@ -7,7 +7,7 @@
 | 内容 | 拥有该规则的文档或实现 |
 |---|---|
 | 项目介绍与快速开始 | [English](../README.md)、[简体中文](../README_CN.md) |
-| 项目文档对齐与迭代收尾 | [核心规则](../SKILL.md#01-及时对齐项目文档)、[阶段模板](../templates/) |
+| 项目文档对齐与迭代收尾 | [Well-Docs 维护方法](../references/well-docs.md)、[核心规则](../SKILL.md#01-及时对齐项目文档)、[阶段模板](../templates/) |
 | RIPER、角色权限与恢复 | [SKILL.md](../SKILL.md)、[角色文件](../roles/) |
 | 安装、备份、更新与回滚 | [INSTALL.md](../INSTALL.md)、[skill-manifest.json](../skill-manifest.json) |
 | CLI 安装、授权与标签初始化 | [CLI 指南](../references/cli-setup.md) |
@@ -24,24 +24,35 @@
 
 ## 本地维护检查
 
-在仓库根目录用 Bash 执行：
+在仓库根目录用 Bash 执行。即使当前终端已设置沙箱变量，也要让本地检查显式禁用真实写入。
 
 ```bash
-# 检查补丁中的空白问题
-git diff --check
-
-# 语法检查，不触发远端写入
-for script in scripts/*.sh test/*.sh; do
-  bash -n "$script" || exit 1
-done
-
-# 全部 shell 回归套件；失败即停
-for suite in test/*-invariants.sh; do
-  bash "$suite" || exit 1
-done
+# 在子 shell 中运行，保留调用者的环境。任一检查失败即停。
+(
+  unset ILOOP_SMOKE_REPO || exit 1
+  git diff --check || exit 1
+  for script in scripts/*.sh test/*.sh; do
+    bash -n "$script" || exit 1
+  done
+  for suite in test/*-invariants.sh; do
+    bash "$suite" || exit 1
+  done
+)
 ```
 
-测试中的 CLI 使用临时仓库和 stub；它们不能证明真实 GitLab / tea 的所有版本均兼容，也不等同于独立 Agent 端到端验收。`test/*.md` 是人工场景，不由上述 shell 循环执行。发布前按[集成契约](../references/integration.md#稳定发布tag-与-github-release-缺一不可)在最终提交上运行全部 shell 测试，核对版本清单、中英文 README 与 CHANGELOG；不修改既有稳定 tag。
+离线套件使用临时仓库和模拟 CLI。[真实冒烟套件](../test/iloop-live-smoke-invariants.sh) 仍会检查跳过与失败的区别，随后输出 `SKIP live smoke`。退出码为零只说明本地检查通过。另按 `test/*.md` 走查协议场景，单独记录独立 Agent 端到端测试是否执行。
+
+### 真实平台冒烟与发布
+
+只有已获授权并核实专用沙箱后，才按 [CLI 指南](../references/cli-setup.md#冒烟沙箱) 核对仓库归属与 origin。为单次命令指定沙箱，避免在终端长期导出变量。下例中的 `OWNER/iloop-smoke-SANDBOX` 须换成已核实的沙箱，禁止填写项目仓库。
+
+```bash
+ILOOP_SMOKE_REPO=OWNER/iloop-smoke-SANDBOX bash test/iloop-live-smoke-invariants.sh
+```
+
+该命令会在沙箱建票、初始化受管标签、修改状态和操作临时标签。检查 `ALL PASS`、测试票关闭与临时标签清理结果。沙箱不可用应报错，出现 `RESIDUE` 时核对残留。测试不会删除沙箱仓库。结果仅覆盖实测平台与版本。
+
+发布前按[集成契约](../references/integration.md#稳定发布tag-与-github-release-缺一不可)在最终提交上运行全部 shell 测试，核对版本清单、中英文 README 与 CHANGELOG；不修改既有稳定 tag。
 
 文档对齐时，分别核对以下来源：
 

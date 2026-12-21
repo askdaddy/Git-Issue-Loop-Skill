@@ -6,6 +6,13 @@ than `main`.
 
 ## [Unreleased]
 
+### Added
+
+- Well-Docs as the fourth engineering principle (#103). Each new plan
+  can cover routine edits and reusable guidance for the same reader task.
+  Reviews check whether readers can find and use the guidance. The
+  maintenance guide separates offline checks from live sandbox writes.
+
 ## [0.6.21] - 2026-12-14
 
 ### Added
