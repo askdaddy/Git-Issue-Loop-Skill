@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-当前稳定版：[v0.6.21](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.21)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前稳定版：[v0.6.22](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.22)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 `iloop` 是一个面向 Agent 的 Issue 驱动 RIPER 研发闭环 Skill：
 **目标登记（Goal）→ 研究（Research）→ 创新（Innovation）→ 计划（Plan）→ 执行（Execute）→ 审查（Review）**。
@@ -17,7 +17,7 @@ Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `g
 
 例如，命令默认值改变时，同步使用示例和配置说明，核对帮助输出。内部重构未影响读者时，在 Issue 说明核对依据即可。项目文档与阶段记录分开维护，路径权限见 [SKILL.md §0.1](SKILL.md#01-及时对齐项目文档)。
 
-### Well-Docs 主动维护（开发版，尚未发布）
+### Well-Docs 主动维护
 
 [Well-Docs](references/well-docs.md) 是继 Issue Driven、SDD、Lazy Ladder 之后的第四项核心工程理念。使用者无需专门提醒。遇到用户纠正、排障取得新证据、QA 返工或多张票影响同一模块时，iloop 会核对现有说明能否让读者独立完成任务。
 

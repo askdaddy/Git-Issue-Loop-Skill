@@ -6,6 +6,8 @@ than `main`.
 
 ## [Unreleased]
 
+## [0.6.22] - 2026-12-21
+
 ### Added
 
 - Well-Docs as the fourth engineering principle (#103). Each new plan

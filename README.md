@@ -2,7 +2,7 @@
 
 [简体中文](README_CN.md)
 
-Current stable release: [v0.6.21](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.21). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current stable release: [v0.6.22](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.22). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 `iloop` is an Agent Skill for running an issue-driven RIPER engineering loop:
 **Goal registration → Research → Innovation → Plan → Execute → Review**. A plain
@@ -28,7 +28,7 @@ examples and check the help output. For an internal refactor with no reader
 impact, record what you checked and why no edit is needed. Keep stage records
 in the Issue. See [SKILL.md §0.1](SKILL.md#01-及时对齐项目文档) for path permissions.
 
-### Well-Docs (unreleased)
+### Well-Docs
 
 [Well-Docs](references/well-docs.md) is the fourth engineering principle,
 alongside Issue Driven, SDD and Lazy Ladder. No extra prompt is needed.
