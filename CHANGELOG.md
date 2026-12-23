@@ -6,6 +6,13 @@ than `main`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Self-hosted GitLab issue lists now use structured labels for filtering and
+  distinguish missing CLI capabilities from request failures. Live smoke
+  accepts Work Item links, checks the sandbox before writes and limits label
+  cleanup to the current run (#100).
+
 ## [0.6.22] - 2026-12-21
 
 ### Added

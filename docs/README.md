@@ -62,13 +62,13 @@ bash test/iloop-issue-target-clear-invariants.sh
 
 ### 真实平台冒烟与发布
 
-只有已获授权并核实专用沙箱后，才按 [CLI 指南](../references/cli-setup.md#冒烟沙箱) 核对仓库归属与 origin。为单次命令指定沙箱，避免在终端长期导出变量。下例中的 `OWNER/iloop-smoke-SANDBOX` 须换成已核实的沙箱，禁止填写项目仓库。
+使用自建 GitLab 时请先阅读[复用已有的私有沙箱](../references/cli-setup.md#复用已有的私有沙箱)，用完整项目 URL 指定主机和命名空间。只有已获授权并核实专用沙箱后，才按 [CLI 指南](../references/cli-setup.md#冒烟沙箱) 核对仓库归属与 origin。为单次命令指定沙箱，避免在终端长期导出变量。下例中的 `OWNER/iloop-smoke-SANDBOX` 须换成已核实的沙箱，禁止填写项目仓库。
 
 ```bash
 ILOOP_SMOKE_REPO=OWNER/iloop-smoke-SANDBOX bash test/iloop-live-smoke-invariants.sh
 ```
 
-该命令会在沙箱建票、初始化受管标签、修改状态和操作临时标签。检查 `ALL PASS`、测试票关闭与临时标签清理结果。沙箱不可用应报错，出现 `RESIDUE` 时核对残留。测试不会删除沙箱仓库。结果仅覆盖实测平台与版本。
+该命令会在沙箱建票、初始化受管标签、修改状态和操作临时标签。检查 `ALL PASS`、测试票关闭与临时标签清理结果。沙箱不可用应报错，出现 `RESIDUE`（已知残留）或 `UNKNOWN`（结果待核实）时对照运行标记和事前快照核查，不能盲目重跑。测试不会删除沙箱仓库。结果仅覆盖实测平台与版本。
 
 发布前按[集成契约](../references/integration.md#稳定发布tag-与-github-release-缺一不可)在最终提交上运行全部 shell 测试，核对版本清单、中英文 README 与 CHANGELOG；不修改既有稳定 tag。
 

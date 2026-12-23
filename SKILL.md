@@ -342,7 +342,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 **自动挑选**：只读、无角色、不写回 Issue。用户显性指定编号 / 目标 / 阶段意图时不触发本路径。
 
-1. **取候选四元组**（仅经 `git-ops.sh` 只读子命令；**禁止**为此提前加载任何 `roles/*.md`，禁止写状态/写标签/写评论）：一次调用 `issue list --state open --with-retry --with-claim` 即可拿到编号、优先级、RIPER 状态、retry 值与认领状态——这四项本就都在同一份列表的标签列里，**不要**再逐个调 `issue retry <N> get` / `issue claim <N> get`。本条**取代原 C11**（数据源分离）：retry / 认领此前要求逐条读取，现默认从列表列取；两族仍不进 RIPER 状态列。降级：若平台列表无标签列（glab/tea），retry 与 claim 两列为空、优先级/状态显示 `(无)`，此时改逐条 `issue get <N>` 读真实标签并逐个读 retry / 认领，并在报告中**标注该降级依据**，禁止按 `(无)` 占位静默误选。
+1. **取候选四元组**（仅经 `git-ops.sh` 只读子命令；**禁止**为此提前加载任何 `roles/*.md`，禁止写状态/写标签/写评论）：一次调用 `issue list --state open --with-retry --with-claim` 即可拿到编号、优先级、RIPER 状态、retry 值与认领状态——这四项本就都在同一份列表的标签列里，**不要**再逐个调 `issue retry <N> get` / `issue claim <N> get`。本条**取代原 C11**（数据源分离）：retry / 认领此前要求逐条读取，现默认从列表列取；两族仍不进 RIPER 状态列。glab 结构化列表可按完整标签名筛选。已知空标签仍参与筛选，无阶段标签时显示平台开闭状态。旧版 glab 明确不支持结构化选项或 tea 无标签列时才降级，retry 与 claim 两列为空，标签筛选不可用。此时改逐条 `issue get <N> --strict` 读真实标签并逐个读 retry / 认领，并在报告中**标注该降级依据**，禁止按 `(无)` 占位静默误选。
 2. **排序**：p0 → p1 → p2 → p3 → 无优先级；同键按编号升序（更老的先收尾）。无标签/未分类/来源 unknown 的候选必须展示，标注需接入；此时不分析业务代码、不修标签。该顺序由本步负责，不依赖 `issue list` 的打印顺序。
 3. **跳过规则**：`riper-blocked`（等人工介入）、`riper-retry-3`（重试超限）、`riper-verified` 但未关闭（异常态，仅提示人工关闭/重开，不改状态）、`riper-claimed`（已被其他会话认领，`issue claim <N> get` 输出 `claimed`），四者均不参选并须写明原因。陈旧认领只报告、不自动抢占（抢占属影响他人工作的动作，交回用户）。
 4. **呈报并等确认**：输出候选清单，每条含 `编号 / 优先级 / RIPER 状态 / retry 值 / 认领状态 / 是否跳过及原因`，末行给出选中项与一句话理由；**停在此处等用户确认或改选**，不得选完直接开工。改选任一编号等同显式 `/iloop <编号>`，重新进第 1 层分发。
@@ -389,7 +389,7 @@ PM 按 templates/intake.md 先查证、评论待确认问题/标签建议，再�
 
 GitHub/GitLab 的 Open **不等于**可写代码。无 `riper-*` 且无冻结 plan → `[R]`，禁止直接交给开发。
 
-**glab/tea 降级**：列表看不到标签时严格读取目标真实标签；严格详情仍缺标签/认领/终态保护所需字段时暂停，不能仅靠产物标记把不可见状态当无状态或重写标签。不要为此改用 REST API，也不要为此去实现 `issue get --json`。
+**glab/tea 降级**　列表明确提示无标签能力时严格读取目标真实标签。认证、网络或结构化字段读取失败时暂停，禁止当作空列表。严格详情仍缺标签/认领/终态保护所需字段时暂停，不能仅靠产物标记把不可见状态当无状态或重写标签。不要为此改用 REST API，也不要为此去实现 `issue get --json`。
 
 **状态写入（C6）**：进入某 §3.x 时，`issue status` 对齐该阶段仅当：当前无状态、当前等于本阶段、当前早于本阶段，或本次切入来自产物回退（证据早于标签，允许把超前标签拉回证据阶段），或用户显性「重做某阶段」，或 QA FAIL 退回 `riper-plan`。禁止在分发结果不是 `[R]` 时把 `riper-execute` / `riper-review` / `riper-verified` 改回 `riper-research`。
 
@@ -564,7 +564,7 @@ Agent 在启动/分发、阶段交接、暂停、恢复、结束时按 [阶段�
 ```
 ./scripts/git-ops.sh labels init                                  → 初始化 15 个内置标签并规范化仓库级优先级大小写变体（幂等；新仓库首次必跑）
 ./scripts/git-ops.sh issue list [--state open|closed|all] [--status <riper-*>] [--priority <p0..p3>]
-                                                                  → 列出 Issue，按优先级 p0→p3 排序（glab/tea 无标签列时降级）
+                                                                  → 列出 Issue，按优先级 p0→p3 排序（glab 支持结构化筛选，缺少标签能力时显式降级）
 ./scripts/git-ops.sh --role reviewer issue retry <N> <incr|get|reset> → 重试计数持久化（incr 仅 QA；get/reset 不限角色）
 ./scripts/git-ops.sh issue claim <N> <claim|release|get>          → 认领互斥（非排他 riper-claimed；claim 写标签+审计评论，已认领则拒绝抢占；release 释放；get 读 claimed/unclaimed）
 ./scripts/git-ops.sh guard <role> [N]                             → 可写区域越界自检（提交前必跑；越界 exit 1；给出 N 则同时校验当前分支是否为 riper/<N>）

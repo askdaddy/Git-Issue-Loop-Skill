@@ -196,7 +196,21 @@ Token 获取：Gitea/Forgejo → Settings → Applications → **Generate New To
 - `smoke sandbox check` 在 GitHub 显示 `delete_repo=present`、`missing` 或 `unknown`。它只看当前请求的[已授权范围](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)，不显示凭据。无可用范围信息（例如细粒度凭据）或请求失败时返回 `unknown`。即便有此范围，[删除仓库](https://docs.github.com/en/rest/repos/repos#delete-a-repository)还受仓库权限与组织策略约束。GitLab、Gitea 和 Forgejo 须单独核实清理权限。
 - `smoke sandbox list` 分页读取当前 CLI 身份可见的仓库。GitHub 限本人拥有的仓库，GitLab 使用 `--mine`，tea 使用当前登录可访问的仓库。只显示名称含 `iloop-smoke` 的仓库。新建时在描述写入 `Created by iloop smoke sandbox`，描述匹配显示 `marked`，历史同名或描述已改的显示 `candidate`。标记可复制，删除前应另行核实归属。仓库改名、转移或不可见会影响结果。查询失败时非零退出，不能据此判断没有残留。
 
-### 需要验证写入时
+### 复用已有的私有沙箱
+
+先确认允许在这个项目执行真实写入。核对主机、完整命名空间、归属、可见性和现有工单与标签，避免使用项目仓库或含业务数据的仓库。使用长期沙箱无需建仓或删仓。对于已登录的自建 GitLab，替换下例中的示例值，只为单次命令设置主机和完整项目 URL。
+
+```bash
+GITLAB_HOST=gitlab.example.org \
+ILOOP_SMOKE_REPO=https://gitlab.example.org/OWNER/SANDBOX \
+bash test/iloop-live-smoke-invariants.sh
+```
+
+- 套件在临时工作树校验 origin，用本轮标记核对工单，初始化受管标签，检查优先级、阶段及列表。GitLab 可能返回 `/-/issues/<iid>` 或 `/-/work_items/<iid>`。取号失败时先按运行标记在指定沙箱查找，不能直接重跑建票。
+- `ALL PASS` 后再对照快照，确认工单已关闭、临时标签已解绑且定义已移除。受管标签会保留。出现 `RESIDUE` 或 `UNKNOWN` 时按提示核实工单和标签。遇到 origin 改变、同名替换、其他工单使用或归属不清时停止清理，保留证据。向公开工单写回时隐去主机、账号及凭据。
+- 查看列表可用 `./scripts/git-ops.sh issue list --state all --priority p3 --status riper-research`。支持 JSON 和内置查询的 glab 按完整标签筛选，无标签项不会误命中。旧版缺少选项时会提示降级并忽略标签筛选，须用 `issue get <N> --strict` 逐票核对。请求或数据异常则停止，不能据此判断无匹配。
+
+### 临时建仓时
 
 先取得建立私有沙箱的授权。GitHub 创建前会再次检查删除范围，结果写入标准错误。`missing` 或 `unknown` 时默认停止。只有明确接受可能需手工清理或保留仓库，才可给创建命令加 `--allow-residue`。该选项不改变权限。其他平台仅提示，未实测远端建删。
 
