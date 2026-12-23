@@ -53,6 +53,7 @@ write_glab_stub() {
 set -e
 printf '%s\n' "$*" >> "$CALL_LOG"
 if [[ "${1:-} ${2:-}" == "issue list" ]]; then
+  if [[ " $* " == *" --jq "* ]]; then echo "unknown flag: --jq" >&2; exit 1; fi
   for f in "$ISSUES"/*; do
     [[ -e "$f" ]] || continue
     printf '#%s   title-%s\n' "$(basename "$f")" "$(basename "$f")"

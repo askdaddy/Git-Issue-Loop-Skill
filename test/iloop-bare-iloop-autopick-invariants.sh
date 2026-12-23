@@ -57,7 +57,7 @@ has '`riper-retry-3`（重试超限）' "skip state: retry cap"
 has '`riper-verified` 但未关闭（异常态，仅提示人工关闭/重开，不改状态）' "skip state: verified-but-open"
 has '`riper-claimed`（已被其他会话认领，`issue claim <N> get` 输出 `claimed`）' "skip state: claimed by another session"
 has '陈旧认领只报告、不自动抢占' "stale claims are reported, never auto-preempted"
-has '改逐条 `issue get <N>` 读真实标签' "degradation switches to per-issue get (C10)"
+has '改逐条 `issue get <N> --strict` 读真实标签' "degradation switches to per-issue get (C10)"
 has '并在报告中\*\*标注该降级依据\*\*，禁止按 `\(无\)` 占位静默误选' "degradation must be reported, never silent"
 
 echo "=== (A4) report fields, confirm stop, terminal branches, no persistence ==="
@@ -114,6 +114,7 @@ cat > "$WORK/bin/glab" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "auth" ]]; then exit 0; fi
 if [[ "${1:-} ${2:-}" == "issue list" ]]; then
+  if [[ " $* " == *" --jq "* ]]; then echo "unknown flag: --jq" >&2; exit 1; fi
   while IFS="$(printf '\t')" read -r n s t; do
     [[ -z "${n:-}" ]] && continue
     printf '#%s  %s\n' "$n" "$t"
@@ -236,7 +237,7 @@ if grep -F '(无)' <<<"$OUT" | grep -q '^#41'; then
 else
   fail "expected (无) placeholder rows, got: $(pick_rows)"
 fi
-run "$WORK/glabproj" GLAB_ISSUES="$WORK/gissues.tsv" GLAB_LABELDIR="$WORK/glablab" -- issue get 41
+run "$WORK/glabproj" GLAB_ISSUES="$WORK/gissues.tsv" GLAB_LABELDIR="$WORK/glablab" -- issue get 41 --strict
 if grep -q 'p0' <<<"$OUT" && grep -q 'riper-retry-3' <<<"$OUT"; then
   pass "degraded platform still yields real labels via issue get (C10 path works)"
 else

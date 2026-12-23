@@ -83,7 +83,8 @@ elif cmd == ["issue", "list"] or cmd == ["issues", "--state"]:
     if mode == "bad-format":
         print("│ 7 │ unexpected │")
     elif tool == "glab":
-        print("#7  " + private)
+        print("__ILOOP_LIST_OK__")
+        print("7\topen\t" + private + "\t-")
     elif tool == "tea":
         print("index\ttitle\tstate\tlabels\n7\t" + private + "\topen\tbug")
     else:
