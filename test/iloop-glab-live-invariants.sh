@@ -29,6 +29,8 @@ def run(mode, *args, rows=None, success=True):
         subprocess.run(["git", "init", "-q"], cwd=d, check=True)
         subprocess.run(["git", "remote", "add", "origin", url+".git"], cwd=d, check=True)
         state = {"labels": {"Bug": 1}, "issue": {}}
+        if mode == "priority-variant":
+            state["labels"]["P0"] = 5
         if rows is not None:
             state["rows"] = rows
         (tmp / "state").write_text(json.dumps(state))
@@ -77,8 +79,13 @@ out, _, _ = run("legacy", "--priority", "p0", "--with-claim", "--with-retry")
 assert "legacy title" in out and "--strict" in out and "unclaimed" not in out and "1 day ago" not in out
 print("PASS glab list fidelity, filters, unknowns and fail-closed reads", flush=True)
 
+for mode in ("drift-before", "priority-variant"):
+    out, state, calls = run(mode, success=False)
+    assert not state["issue"] and not set(calls) & {"issue create", "issue update", "issue close", "label create"}
+    print("PASS preflight", mode, flush=True)
+
 for mode in ("work-item", "classic", "missing", "conflict", "wrong-project", "wrong-title",
-             "wrong-id", "mr", "drift", "preexisting", "attach", "detach", "replaced",
+             "wrong-id", "mr", "drift", "preexisting", "case-collision", "attach", "detach", "replaced",
              "shared", "delete", "close", "unreadable"):
     success = mode in ("work-item", "classic")
     out, state, calls = run(mode, success=success)
@@ -92,8 +99,8 @@ for mode in ("work-item", "classic", "missing", "conflict", "wrong-project", "wr
         assert calls.count("issue close") == 1
         assert (issue["state"] == "closed") == (mode != "close")
         assert any(x.startswith("area/") for x in labels) == (mode in (
-            "preexisting", "detach", "delete", "shared", "replaced")), (mode, labels, out)
-        if mode in ("preexisting", "detach", "shared", "replaced"):
+            "preexisting", "case-collision", "detach", "delete", "shared", "replaced")), (mode, labels, out)
+        if mode in ("preexisting", "case-collision", "detach", "shared", "replaced"):
             assert "label delete" not in calls
         if mode in ("close", "detach", "delete"):
             assert "RESIDUE" in out

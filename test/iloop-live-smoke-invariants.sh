@@ -108,6 +108,12 @@ if ! run_ops reviewer issue list --state open >/dev/null 2>&1; then
   fail "sandbox unreachable or unauthorized"
   exit 1
 fi
+# labels init would migrate priority variants on unrelated historical Issues.
+catalog="$(checked raw_label_names)" || { fail "cannot inspect existing labels"; exit 1; }
+if printf '%s\n' "$catalog" | grep -Ex 'P[0-3]' >/dev/null; then
+  fail "sandbox contains priority variants requiring migration"
+  exit 1
+fi
 pass "sandbox reachable and origin verified ($platform)"
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)-${WORK##*.}"

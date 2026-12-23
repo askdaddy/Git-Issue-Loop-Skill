@@ -51,6 +51,8 @@ if cmd == "issue list":
         print("#7\tlegacy title\t(p0, riper-claimed)\t1 day ago")
         sys.exit(0)
     rows = data.get("rows", [issue] if issue else [])
+    if mode == "drift-before" and not issue:
+        subprocess.run(["git", "remote", "remove", "origin"], check=True)
     if "--all" not in args:
         rows = [x for x in rows if x["state"] == ("closed" if "--closed" in args else "opened")]
     if "--label" in args:
@@ -76,8 +78,9 @@ elif cmd == "issue create":
     title = option("--title")
     link = url + ("/-/issues/7/" if mode == "classic" else "/-/work_items/7")
     issue.update(iid=7, id=1234, title=title, state="opened", labels=[], web_url=link)
-    if mode == "preexisting":
-        labels["area/smoke-" + title.split()[-1]] = 42
+    if mode in ("preexisting", "case-collision"):
+        name = "area/smoke-" + title.split()[-1]
+        labels[name if mode == "preexisting" else name.lower()] = 42
     if mode == "drift":
         subprocess.run(["git", "remote", "set-url", "origin", url + "-other.git"], check=True)
     if mode == "wrong-title":
