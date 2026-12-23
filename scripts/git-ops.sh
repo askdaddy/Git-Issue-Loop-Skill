@@ -2267,7 +2267,10 @@ smoke_label_id() {
         [[ "$count" =~ ^[0-9]+$ ]] || return 1
         match="$(printf '%s\n' "$rows" | awk -F '\t' -v want="$label" -v n="$count" '
           NR>1 && (NF!=2 || $1=="" || $2=="") {exit 1}
-          NR>1 && tolower($1)==want {print $2}
+          NR>1 && tolower($1)==tolower(want) {
+            if ($1!=want) exit 1
+            print $2
+          }
           END {if (NR != n+1) exit 1}')" || return 1
         if [[ -n "$match" ]]; then
           [[ -z "$ids" ]] || return 1
@@ -2282,7 +2285,11 @@ smoke_label_id() {
       ids="$(printf '%s\n' "$rows" | awk -F'│' -v want="$label" '
         NF>=4 {id=$2; name=$4; gsub(/ /,"",id); gsub(/^ +| +$/,"",name)
           if (id~/^[0-9]+$/) n++
-          if (tolower(name)==want) print id}
+          if (tolower(name)==tolower(want)) {
+            if (name!=want || id!~/^[1-9][0-9]*$/) exit 1
+            print id
+          }
+        }
         END {if(!n || n>=1000) exit 1}')" || return 1 ;;
     *) return 1 ;;
   esac
