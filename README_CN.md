@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-当前稳定版：[v0.6.22](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.22)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前稳定版：[v0.6.23](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.23)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 `iloop` 是一个面向 Agent 的 Issue 驱动 RIPER 研发闭环 Skill：
 **目标登记（Goal）→ 研究（Research）→ 创新（Innovation）→ 计划（Plan）→ 执行（Execute）→ 审查（Review）**。
@@ -25,7 +25,7 @@ Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `g
 
 ### 按需盘点文档
 
-在包含[盘点指南](references/docs-audit.md)的 Skill 版本中，打开目标仓库，向 Agent 输入 `/iloop docs`。也可以用 `/iloop docs audit docs/deploy/` 限定目录。报告列明覆盖范围，并逐项给出出处、读者影响、置信理由和修复建议。本地盘点可离线完成，无需平台 CLI。使用稳定版时，请先核对已安装版本是否包含该入口。
+从 v0.6.23 起，打开目标仓库，向 Agent 输入 `/iloop docs` 即可[只读盘点项目文档](references/docs-audit.md)。也可以用 `/iloop docs audit docs/deploy/` 限定目录。报告列明覆盖范围，并逐项给出出处、读者影响、置信理由和修复建议。本地盘点可离线完成，无需平台 CLI。
 
 输入 `/iloop docs align D1` 可预览发现 D1 的修复方案。盘点和预览都不改文件或 Issue。实际修复需要明确授权，并沿用现有 Issue、计划和验收流程。
 
@@ -162,6 +162,8 @@ docs/issues/<N>/         新阶段文档仅在远程 Issue 平台不可用时降
 ## 项目维护
 
 本仓库是静态 Skill 与 Bash 脚本，没有 Node 依赖安装或打包步骤。文档导航、离线回归、真实冒烟前提及历史材料边界见 [docs/README.md](docs/README.md)。文档、脚本行为和发布版本应分别按其拥有的源文件核对；历史 Issue 计划不作为当前规范。
+
+在已有仓库运行 `./scripts/git-ops.sh smoke read` 可验证 Issue 读取。真实写入测试前，按[冒烟沙箱指南](references/cli-setup.md#冒烟沙箱)核对清理权限和沙箱清单。
 
 ## 稳定版发布约定
 

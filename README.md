@@ -2,7 +2,7 @@
 
 [简体中文](README_CN.md)
 
-Current stable release: [v0.6.22](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.22). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current stable release: [v0.6.23](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.23). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 `iloop` is an Agent Skill for running an issue-driven RIPER engineering loop:
 **Goal registration → Research → Innovation → Plan → Execute → Review**. A plain
@@ -43,12 +43,11 @@ follows the guide from its entry point. Plan cross-module rewrites separately.
 
 ### Auditing documentation on request
 
-With a Skill checkout that includes the [audit guide](references/docs-audit.md),
-ask the Agent to run `/iloop docs` from the project root. For a narrower review,
+Starting with v0.6.23, ask the Agent to run `/iloop docs` in the project root
+for a [read-only audit](references/docs-audit.md). For a narrower review,
 try `/iloop docs audit docs/deploy/`. The report lists what was checked, sources,
 reader impact, confidence and a suggested fix for each finding. Local checks
-work offline without a platform CLI. Check the installed version for this
-entry point before relying on it in a stable release.
+work offline without a platform CLI.
 
 Use `/iloop docs align D1` to preview a fix for finding D1. Both requests
 leave files and Issues untouched. Repairs require explicit authorization
@@ -324,6 +323,10 @@ installation or build step. See [docs/README.md](docs/README.md) for the documen
 map, offline checks, live smoke prerequisites and historical records. Verify documentation,
 script behavior, and release versions against their owning sources; historical
 Issue plans are not current specifications.
+
+Use `./scripts/git-ops.sh smoke read` to check Issue reads in an existing
+repository. See the [sandbox guide](references/cli-setup.md#冒烟沙箱) for
+cleanup permissions and inventory before running a write test.
 
 ## Stable releases
 

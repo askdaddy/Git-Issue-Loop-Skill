@@ -6,6 +6,28 @@ than `main`.
 
 ## [Unreleased]
 
+## [0.6.23] - 2026-12-24
+
+### Added
+
+- Run `/iloop docs` for a read-only documentation audit or use
+  `/iloop docs audit <scope>` to focus on a directory or module (#104).
+  Findings include sources, reader impact, confidence and a verification
+  step. `/iloop docs align D1` previews the selected repair. Applying it
+  requires explicit authorization and the usual Issue workflow.
+- Check Issue reads with `smoke read [N]`, inspect cleanup permissions
+  with `smoke sandbox check` and list sandbox candidates with
+  `smoke sandbox list` (#99). These checks leave the repository unchanged.
+- Inspect simulated GitHub, GitLab and tea Issue responses offline using
+  `test/fixtures/issue_target_cli.py` and the examples in `docs/README.md`
+  (#98).
+
+### Changed
+
+- GitHub sandbox creation now stops if the `delete_repo` scope is missing
+  or unknown (#99). Use `--allow-residue` only when prepared to retain
+  the sandbox or arrange manual cleanup. The flag grants no permissions.
+
 ### Fixed
 
 - Self-hosted GitLab issue lists now use structured labels for filtering and
