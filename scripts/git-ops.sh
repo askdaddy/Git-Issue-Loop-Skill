@@ -94,7 +94,7 @@ Usage:
 
 Commands:
   git-ops.sh issue list [--state open|closed|all] [--status <riper-*>] [--priority <p0|p1|p2|p3>]
-                                                  列出 Issue（按优先级 p0→p3 排序；glab/tea 无标签列时降级）
+      按优先级 p0→p3 排序。glab 用结构化列表筛选，旧版缺少该能力时提示降级，请用 issue get <N> --strict 补查。
   git-ops.sh issue get <num> [--strict]            获取正文与评论；strict 时任一读取失败即停止
   git-ops.sh issue comment <num> "<content>"       给 Issue 添加评论
   git-ops.sh issue create "<title>" "<body>"       创建新 Issue
@@ -637,10 +637,57 @@ check_permission() {
 # 子命令实现
 # ---------------------------------------------------------------------------
 
+# Keep glab's human table (including parentheses and relative dates) out of
+# the label parser. A nonempty fourth field marks even a known empty array.
+glab_issue_rows() {
+  local state="$1" flag="" out
+  case "$state" in closed) flag=--closed ;; all) flag=--all ;; esac
+  # Validate the whole batch before exposing any rows. Reduce labels while
+  # they are still individual JSON values: "area, p0" must not produce p0.
+  if out="$(glab issue list $flag --output json --jq '
+    if type != "array" then error("expected issues") else
+      "__ILOOP_LIST_OK__", (.[] |
+        if (.iid | type) != "number" or (.title | type) != "string" or .title == ""
+           or (.state != "opened" and .state != "closed" and .state != "open")
+           or (.labels | type) != "array" then error("invalid issue") else
+          [.iid, (if .state == "opened" then "open" else .state end), .title,
+           (["-"] + (.labels | map(
+             if type == "object" then .name else . end |
+             if type != "string" then error("invalid label") else ascii_downcase end |
+             select(test("^(p[0-3]|riper-([a-z]+|retry-[1-3]))$"))
+           )) | join(","))] | @tsv
+        end)
+    end' 2>&1)"; then
+    if [[ "${out%%$'\n'*}" != "__ILOOP_LIST_OK__" ]] ||
+       ! printf '%s\n' "$out" | awk -F '\t' 'NR>1 && (NF!=4 || $1 !~ /^[1-9][0-9]*$/ ||
+           $2 !~ /^(open|closed)$/ || $3=="" || $4=="") {exit 1}'; then
+      log_error "glab Issue 列表格式异常，停止读取。"
+      return 1
+    fi
+    printf '%s\n' "$out" | sed '1d'
+    return
+  fi
+  if ! printf '%s\n' "$out" | grep -Ei 'unknown flag: --(output|jq)([[:space:]]|$)' >/dev/null; then
+    log_error "glab Issue 列表请求或结构化读取失败，请检查授权、网络和返回字段。"
+    return 1
+  fi
+
+  log_info "glab 缺少结构化列表能力，标签筛选不可用，请用 issue get <N> --strict 补查。" >&2
+  # Legacy output can be either '#N  title' or a table. Drop extra columns.
+  glab issue list $flag | awk -v state="$state" '
+    /^Showing / || /^ID[[:space:]]+Title/ || /^No (open |closed )?issues/ || !NF {next}
+    /^#[1-9][0-9]*[[:space:]]/ {
+      id=substr($1,2); sub(/^#[0-9]+[[:space:]]+/,""); sub(/\t.*/,"")
+      if (!length($0)) exit 1
+      printf "%s\t%s\t%s\t\n", id, (state=="all" ? "(无)" : state), $0
+      next
+    }
+    {exit 1}
+  '
+}
+
 # 列出 Issue：输出机读中间格式，每行「编号<TAB>状态<TAB>标题<TAB>标签(逗号分隔)」
 # 用法：raw_issue_list <open|closed|all>
-# 降级声明（C2）：仅 gh 能取到标签列；glab / tea 的列表输出不含标签，
-# 此时第四列输出空字串，由上层 cmd_issue_list 标注「(标签不可用)」并禁用标签类筛选。
 raw_issue_list() {
   local state="$1"
   local __plat
@@ -655,19 +702,7 @@ raw_issue_list() {
       ;;
     glab)
       require_cli glab
-      log_debug "glab 列表输出不含标签列，已降级：--status / --priority 筛选在本平台不可用。" >&2
-      # glab 默认仅列 open；--closed 列已关闭；--all 列全部
-      local glab_flag=""
-      case "${state}" in
-        closed) glab_flag="--closed" ;;
-        all)    glab_flag="--all" ;;
-      esac
-      # 输出形如：#12  标题文本；提取编号与标题，状态列用入参回填
-      glab issue list ${glab_flag} 2>/dev/null \
-        | sed -n 's/^#\([0-9][0-9]*\)[[:space:]][[:space:]]*\(.*\)$/\1	\2/p' \
-        | while IFS="$(printf '\t')" read -r n t; do
-            printf '%s\t%s\t%s\t\n' "${n}" "${state}" "${t}"
-          done
+      glab_issue_rows "$state"
       ;;
     tea)
       require_cli tea
@@ -722,7 +757,7 @@ cmd_issue_list() {
     return 0
   fi
 
-  # 探测标签列是否可用（glab/tea 列表降级时第四列为空 → C2 显式降级）
+  # 旧 CLI 降级时第四列为空，已确认的 glab 空数组仍可用于筛选。
   local labels_avail=0 _n _s _t _l
   while IFS="$(printf '\t')" read -r _n _s _t _l; do
     [[ -n "${_l}" ]] && { labels_avail=1; break; }
@@ -753,7 +788,7 @@ EOF_RAW
           # 两族仍不进状态列（否则污染 RIPER 状态），但在请求时收集为独立列。
           riper-retry-*)  retry_k="${tok_lc#riper-retry-}" ;;
           riper-claimed)  claimed=claimed ;;
-          riper-*)       [[ -z "${disp}" ]] && disp="${tok}" ;;
+          riper-*)       if [[ -z "${disp}" ]] && is_status_label "$tok_lc"; then disp="$tok_lc"; fi ;;
         esac
       done
       if [[ -n "${want_status}" ]]; then
@@ -1097,7 +1132,9 @@ raw_label_ensure() {
     return 1
   fi
   # 大小写不敏感：GitHub 标签名本身大小写不敏感，避免造出近似重复标签。
-  if printf '%s\n' "${names}" | grep -Fixq -- "${label}"; then
+  if printf '%s\n' "${names}" | grep -Fix -- "${label}" >/dev/null; then
+    # The live suite needs proof of creation before it can remove a definition.
+    [[ "${2:-}" != create-only ]] || return 1
     return 0
   fi
   # 受管族保护（C1）：check_permission 只拦小写规范名，这里再拦 P0/P1、RIPER-PLAN 之类
@@ -2155,6 +2192,134 @@ SMOKE_MARKER="iloop-smoke"
 
 SMOKE_DESCRIPTION="Created by iloop smoke sandbox"
 
+# Private helpers shared with the live suite. Never trust a bare number, the last
+# URL in a diagnostic, or a successful "add" as evidence of label ownership.
+smoke_created_iid() {
+  local repo="$1" platform="$2" url path found=""
+  while IFS= read -r url; do
+    url="${url%/}"
+    case "$url" in
+      "$repo"/issues/*) path="${url#"$repo"/issues/}" ;;
+      "$repo"/-/issues/*|"$repo"/-/work_items/*)
+        [[ "$platform" == glab ]] || return 1
+        path="${url##*/}"
+        [[ "$url" == "$repo/-/issues/$path" || "$url" == "$repo/-/work_items/$path" ]] || return 1 ;;
+      */issues/*|*/work_items/*|*/merge_requests/*|*/pull/*|*/pulls/*) return 1 ;;
+      *) continue ;;
+    esac
+    [[ "$path" =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ -z "$found" || "$found" == "$path" ]] || return 1
+    found="$path"
+  done < <(grep -Eo 'https?://[^[:space:]<>]+' || :)
+  [[ -n "$found" ]] || return 1
+  printf '%s\n' "$found"
+}
+
+# An Issue URL alone does not prove that the Issue was created by this run.
+smoke_issue_state() {
+  local repo="$1" num="$2" title="$3" plat row id url state actual
+  plat="$(detect_platform)" || return 1
+  require_issue_target "$num" || return 1
+  case "$plat" in
+    gh) row="$(gh issue view "$num" --json number,url,state,title \
+      --jq '[.number,.url,.state,.title] | @tsv')" || return 1 ;;
+    glab) row="$(glab issue view "$num" --output json \
+      --jq '[.iid,.web_url,.state,.title] | @tsv')" || return 1 ;;
+    tea)
+      row="$(tea_cmd issues "$num" --output json --fields index,url,state,title)" || return 1
+      # tea has no --jq. The generated title contains only safe ASCII.
+      actual="$(printf '%s\n' "$row" | sed -n 's/.*"title":[[:space:]]*"\([^"]*\)".*/\1/p')"
+      state="$(printf '%s\n' "$row" | sed -n 's/.*"state":[[:space:]]*"\([^"]*\)".*/\1/p')"
+      url="$(printf '%s\n' "$row" | sed -n 's/.*"url":[[:space:]]*"\([^"]*\)".*/\1/p')"
+      id="$num" ;;
+    *) return 1 ;;
+  esac
+  if [[ "$plat" != tea ]]; then
+    [[ "$row" != *$'\n'* ]] || return 1
+    IFS=$'\t' read -r id url state actual <<< "$row"
+  fi
+  [[ "$actual" == "$title" && "$id" == "$num" ]] || return 1
+  [[ "$(smoke_created_iid "$repo" "$plat" <<< "$url")" == "$num" ]] || return 1
+  case "$state" in
+    OPEN|open|opened) echo open ;;
+    CLOSED|closed) echo closed ;;
+    *) return 1 ;;
+  esac
+}
+
+# The live suite keeps the id only after a successful, non-idempotent create.
+# "-" is confirmed absent. Never treat a failed/ambiguous lookup as absence.
+smoke_label_id() {
+  local label="$1" plat rows page=1 count ids="" match
+  [[ "$label" =~ ^area/smoke-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]+$ ]] || return 1
+  plat="$(detect_platform)" || return 1
+  case "$plat" in
+    gh|glab)
+      while :; do
+        if [[ "$plat" == glab ]]; then
+          rows="$(glab label list --page "$page" --per-page 100 --output json \
+            --jq 'if type=="array" then length, (.[] | [.name,.id] | @tsv) else error("labels") end')" || return 1
+        else
+          rows="$(gh label list --search "$label" --limit 100 --json name,id \
+            --jq 'length, (.[] | [.name,.id] | @tsv)')" || return 1
+        fi
+        count="${rows%%$'\n'*}"
+        [[ "$count" =~ ^[0-9]+$ ]] || return 1
+        match="$(printf '%s\n' "$rows" | awk -F '\t' -v want="$label" -v n="$count" '
+          NR>1 && (NF!=2 || $1=="" || $2=="") {exit 1}
+          NR>1 && tolower($1)==tolower(want) {
+            if ($1!=want) exit 1
+            print $2
+          }
+          END {if (NR != n+1) exit 1}')" || return 1
+        if [[ -n "$match" ]]; then
+          [[ -z "$ids" ]] || return 1
+          ids="$match"
+        fi
+        [[ "$count" -ge 100 ]] || break
+        [[ "$plat" == glab ]] || return 1
+        page=$((page+1))
+      done ;;
+    tea)
+      rows="$(tea_cmd labels list --limit 1000)" || return 1
+      ids="$(printf '%s\n' "$rows" | awk -F'│' -v want="$label" '
+        NF>=4 {id=$2; name=$4; gsub(/ /,"",id); gsub(/^ +| +$/,"",name)
+          if (id~/^[0-9]+$/) n++
+          if (tolower(name)==tolower(want)) {
+            if (name!=want || id!~/^[1-9][0-9]*$/) exit 1
+            print id
+          }
+        }
+        END {if(!n || n>=1000) exit 1}')" || return 1 ;;
+    *) return 1 ;;
+  esac
+  if [[ "$plat" == gh ]]; then
+    [[ -z "$ids" || "$ids" =~ ^[a-zA-Z0-9_+=/-]+$ ]] || return 1
+  else
+    [[ -z "$ids" || "$ids" =~ ^[1-9][0-9]*$ ]] || return 1
+  fi
+  printf '%s\n' "${ids:--}"
+}
+
+# Verify both the receipt and the lack of other consumers, including closed
+# Issues. A new owner of the same name must never lose their definition.
+smoke_label_unused() {
+  local label="$1" receipt="$2" plat count
+  [[ -n "$receipt" && "$receipt" != "-" ]] || return 1
+  [[ "$(smoke_label_id "$label")" == "$receipt" ]] || return 1
+  plat="$(detect_platform)" || return 1
+  case "$plat" in
+    glab) count="$(glab issue list --all --label "$label" --output json \
+      --jq 'if type=="array" then length else error("issues") end')" || return 1 ;;
+    gh) count="$(gh issue list --state all --label "$label" --json number --jq 'length')" || return 1 ;;
+    tea) count="$(tea_cmd issues --state all --labels "$label" --output json --fields index)" || return 1
+      [[ "$count" =~ ^\[[[:space:]]*\]$ ]] || return 1
+      return 0 ;;
+    *) return 1 ;;
+  esac
+  [[ "$count" == 0 ]]
+}
+
 # Do not invoke the live (write) suite or bootstrap labels, even if a sandbox is set.
 cmd_smoke_read() {
   local num="${1:-}" listing sample
@@ -2934,4 +3099,5 @@ main() {
   esac
 }
 
-main "$@"
+# Sourcing provides private helpers to the live suite, without dispatching a command.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

@@ -120,6 +120,7 @@ if [[ "${1:-} ${2:-}" == "label list" ]]; then
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue list" ]]; then
+  if [[ " $* " == *" --jq "* ]]; then echo "unknown flag: --jq" >&2; exit 1; fi
   # glab list output: "#<n>  <title>" — NO label column (degradation path)
   while IFS="$(printf '\t')" read -r n s t; do
     [[ -z "${n:-}" ]] && continue
