@@ -11,6 +11,29 @@ usage() {
 }
 
 case "${1:-}" in
+  events)
+    [[ $# == 1 ]] || usage
+    # Input is the emitter's flat NDJSON, not arbitrary or reserialized JSON.
+    # Preserve unkeyed records separately. A conflict invalidates the stream.
+    LC_ALL=C awk '
+      function bad() {print "invalid runtime event at line " NR > "/dev/stderr"; exit 2}
+      {
+        if ($0 !~ /^\{"schema":"iloop\.runtime\.v[12]",.*\}$/) bad()
+        n=split(substr($0,2,length($0)-2), fields, ",")
+        id=""
+        for (i=1;i<=n;i++) {
+          if (fields[i] !~ /^"[a-z_]+":("[a-zA-Z0-9_.:-]+"|[0-9]+)$/) bad()
+          if (fields[i] !~ /^"event_id":/) continue
+          if (id!="") bad()
+          id=substr(fields[i],13,length(fields[i])-13)
+          if (id!="unknown" && (length(id)!=34 || id !~ /^e-[0-9a-f]+$/)) bad()
+        }
+        if (id=="" || id=="unknown") {print; next}
+        if (!(id in seen)) {seen[id]=$0; print; next}
+        if (seen[id]!=$0) {print "event_id conflict at line " NR > "/dev/stderr"; exit 1}
+      }'
+    exit
+    ;;
   start|resume)
     mode="$1"; shift
     [[ "${1:-}" =~ ^[1-9][0-9]*$ || "${1:-}" == unknown ]] || usage

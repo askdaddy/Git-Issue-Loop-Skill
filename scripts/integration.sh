@@ -20,19 +20,46 @@ integration_head() {
     [[ "${remote_sha%%[[:space:]]*}" == "$(git rev-parse HEAD)" ]] || { integration_fail '远端分支不等于本地已验收 HEAD，先推送或重新验收。'; return 1; }
   fi
 }
+# Preserve trailing newlines and the CLI exit code. Neither an empty page
+# nor a displayed row proves a complete, matching PR search (notably tea).
+integration_read() {
+  local kind="$1" output rc=0
+  shift
+  if [[ "$_ILOOP_EVT_VERSION" == 1 ]]; then "$@"; return; fi
+  output="$("$@" && printf . || { rc=$?; printf .; exit "$rc"; })" || rc=$?
+  output="${output%.}"
+  printf '%s' "$output"
+  if [[ "$rc" != 0 ]]; then
+    _iloop_evt_mark failed unknown query-failed none
+  elif [[ -z "$output" ]]; then
+    _iloop_evt_mark success unknown empty none
+  elif [[ "$kind" == pr-view ]]; then
+    _iloop_evt_mark success unknown read none
+  else
+    _iloop_evt_mark success unknown rows none
+  fi
+  return "$rc"
+}
+
 cmd_integration() {
   local action="${1:-}"; [[ $# -gt 0 ]] || usage; shift
+  case "$action" in
+    push|pr-list|pr-create) _iloop_evt_v2 "integration.$action" "${1:-}" ;;
+    pr-view) _iloop_evt_v2 integration.pr-view "$_ILOOP_CTX_ISSUE" "${1:-}" ;;
+  esac
   # New write-capable commands never inherit the legacy missing-role bypass.
   case "$action:${ROLE}" in
     pr-view:planner|pr-view:developer|local:developer|push:reviewer|pr-list:reviewer|pr-view:reviewer|pr-create:reviewer|release-view:reviewer|release-create:reviewer) ;;
-    *) integration_fail '集成动作需要显式角色：pr-view=planner/developer/reviewer，local=developer，其余=reviewer。'; return 1 ;;
+    *) _iloop_evt_mark denied ROLE-001 permission-denied none; integration_fail '集成动作需要显式角色：pr-view=planner/developer/reviewer，local=developer，其余=reviewer。'; return 1 ;;
   esac
   local num branch db plat sha remote_sha tag notes base
   case "$action" in
     push)
       [[ $# -eq 1 ]] && valid_issue_num "$1" || usage
       num="$1"; integration_head "$num" local || return 1
-      git push origin "refs/heads/riper/$num:refs/heads/riper/$num"
+      _iloop_evt_mark failed unknown write-failed unknown
+      git push origin "refs/heads/riper/$num:refs/heads/riper/$num" || return $?
+      _iloop_evt_mark success unknown returned remote-write
       ;;
     local)
       [[ $# -eq 2 ]] && valid_issue_num "$1" || usage
@@ -64,7 +91,7 @@ cmd_integration() {
       esac
       plat="$(detect_platform)" || return 1; require_cli "$plat"
       if [[ "$action" == pr-view ]]; then
-        case "$plat" in gh) gh pr view "$1" --json url,state,baseRefName,headRefName,headRefOid,number,title,body,comments,reviews,author,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify,closingIssuesReferences,updatedAt ;; glab) glab mr view "$1" ;; tea) tea_cmd pulls "$1" ;; esac
+        case "$plat" in gh) integration_read "$action" gh pr view "$1" --json url,state,baseRefName,headRefName,headRefOid,number,title,body,comments,reviews,author,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,maintainerCanModify,closingIssuesReferences,updatedAt ;; glab) integration_read "$action" glab mr view "$1" ;; tea) integration_read "$action" tea_cmd pulls "$1" ;; esac
         return
       fi
       num="$1"; branch="riper/$num"
@@ -81,17 +108,19 @@ cmd_integration() {
       if [[ "$action" == pr-list ]]; then
         # Human checks all pages and matches base/head; no JSON-parser dependency.
         case "$plat" in
-          gh) gh pr list --state all --head "$branch" --base "$db" --limit 100 ;;
-          glab) glab mr list --all --source-branch "$branch" --target-branch "$db" --per-page 100 ;;
-          tea) tea_cmd pulls list --state all --fields index,state,url,head,base --limit 100 ;;
+          gh) integration_read "$action" gh pr list --state all --head "$branch" --base "$db" --limit 100 ;;
+          glab) integration_read "$action" glab mr list --all --source-branch "$branch" --target-branch "$db" --per-page 100 ;;
+          tea) integration_read "$action" tea_cmd pulls list --state all --fields index,state,url,head,base --limit 100 ;;
         esac
       else
         integration_head "$num" remote || return 1
+        _iloop_evt_mark failed unknown write-failed unknown
         case "$plat" in
           gh) gh pr create --head "$branch" --base "$db" --title "$2" --body-file "$3" ;;
           glab) glab mr create --source-branch "$branch" --target-branch "$db" --title "$2" --description-file "$3" --yes ;;
           tea) tea_cmd pulls create --head "$branch" --base "$db" --title "$2" --description-file "$3" ;;
-        esac
+        esac || return $?
+        _iloop_evt_mark success unknown returned remote-write
       fi
       ;;
     release-view|release-create)

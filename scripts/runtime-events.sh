@@ -32,6 +32,11 @@ _ILOOP_EVT_START=""
 _ILOOP_EVT_RUN_ID="unknown"
 _ILOOP_EVT_SKILL_TAG="unknown"
 _ILOOP_EVT_SKILL_SHA="unknown"
+_ILOOP_EVT_TARGET=unknown
+_ILOOP_EVT_VERIFICATION=unknown
+_ILOOP_EVT_OBSERVED=unknown
+_ILOOP_EVT_PR=unknown
+_ILOOP_EVT_NODE=unknown
 
 # Presence selects v2 even when the carrier is malformed. Only validated
 # components can be used for correlation. This is not an authorization token.
@@ -86,6 +91,9 @@ _iloop_evt_skill_meta() {
     v[0-9]*.[0-9]*.[0-9]*) _ILOOP_EVT_SKILL_TAG="$(_iloop_evt_safe "${tag}")" ;;
   esac
 
+  if [[ "$_ILOOP_EVT_VERSION" == 2 && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    _ILOOP_EVT_SKILL_TAG=unknown
+  fi
   sha="$(git -C "${root}" rev-parse HEAD 2>/dev/null)" || sha=""
   case "${sha}" in
     *[!0-9a-f]*) sha="" ;;
@@ -99,7 +107,7 @@ _iloop_evt_skill_meta() {
 # 为受覆盖命令启用事件并注册 EXIT trap。
 # 用法：_iloop_evt_arm <action> [issue]
 _iloop_evt_arm() {
-  local action="$1" issue="${2:-}" rid=""
+  local action="$1" issue="${2:-}" target="${3:-}" rid=""
 
   # 仅显式 ILOOP_EVENTS_FD=3 且调用者确实打开了 fd3 时启用。
   [[ "${ILOOP_EVENTS_FD:-}" == "3" ]] || return 0
@@ -119,6 +127,15 @@ _iloop_evt_arm() {
   esac
 
   if [[ "$_ILOOP_EVT_VERSION" == 2 ]]; then
+    case "$action" in
+      issue.priority) if [[ "$target" == none ]] || is_priority_label "$target"; then _ILOOP_EVT_TARGET="$target"; fi ;;
+      issue.status) if [[ "$target" == none ]] || is_status_label "$target"; then _ILOOP_EVT_TARGET="$target"; fi ;;
+      issue.summary) if [[ "$target" =~ ^[1-9][0-9]*$ ]]; then _ILOOP_EVT_NODE="$target"; fi ;;
+      guard) if [[ -z "$issue" ]]; then _ILOOP_EVT_ISSUE="$_ILOOP_CTX_ISSUE"; fi ;;
+      integration.pr-view)
+        if [[ "$target" =~ ^[1-9][0-9]*$ ]]; then _ILOOP_EVT_PR="$target"; fi
+        ;;
+    esac
     if [[ "$_ILOOP_CTX_ISSUE" == "$_ILOOP_EVT_ISSUE" || "$_ILOOP_EVT_ISSUE" == unknown || "$_ILOOP_CTX_ISSUE" == unknown ]]; then
       _ILOOP_EVT_RUN_ID="$_ILOOP_CTX_RUN"
     else
@@ -143,6 +160,24 @@ _iloop_evt_arm() {
   _ILOOP_EVT_START="$(date -u +%s 2>/dev/null)" || _ILOOP_EVT_START=""
   trap '_iloop_evt_exit "$?"' EXIT
   return 0
+}
+
+_iloop_evt_v2() {
+  [[ "$_ILOOP_EVT_VERSION" == 2 ]] || return 0
+  _iloop_evt_arm "$@"
+}
+
+# Only a completed read can establish the postcondition. Never copy raw labels.
+_iloop_evt_family() {
+  _ILOOP_EVT_VERIFICATION="$1"
+  case "$1" in
+    confirmed) _ILOOP_EVT_OBSERVED="$_ILOOP_EVT_TARGET" ;;
+    mismatch)
+      if [[ -z "$2" ]]; then _ILOOP_EVT_OBSERVED=none
+      elif is_priority_label "$2" || is_status_label "$2"; then _ILOOP_EVT_OBSERVED="$2"
+      else _ILOOP_EVT_OBSERVED=conflict
+      fi ;;
+  esac
 }
 
 # 在命令路径上标记已观察到的事实。空参数表示不改动该字段。
@@ -210,7 +245,8 @@ _iloop_evt_exit() {
 
   local extra=""
   if [[ "$_ILOOP_EVT_VERSION" == 2 ]]; then
-    extra="$(printf ',"previous_run_id":"%s"' "$_ILOOP_CTX_PREV")"
+    extra="$(printf ',"previous_run_id":"%s","target":"%s","verification":"%s","observed":"%s","pr":"%s","node":"%s"' \
+      "$_ILOOP_CTX_PREV" "$_ILOOP_EVT_TARGET" "$_ILOOP_EVT_VERIFICATION" "$_ILOOP_EVT_OBSERVED" "$_ILOOP_EVT_PR" "$_ILOOP_EVT_NODE")"
   fi
 
   # 子 shell 隔离写入：fd3 关闭 / 只读 / 管道断开 / 写入失败都只影响该子 shell。
