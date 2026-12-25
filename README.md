@@ -352,6 +352,18 @@ require positive Issue identity from the official CLI. PRs and unconfirmed
 metadata are rejected before writes; unsupported older CLI formats fail closed.
 Other Issue operations do not yet share this type check.
 
+In builds containing #112 (after v0.6.24), a normal priority or status
+change checks for conflicts before adding the target. It then rereads the
+labels and reports success only when the canonical target is the sole
+member of its family. Even a successful CLI write can fail this last check.
+
+If the final read fails, stop dispatch. Run
+`./scripts/git-ops.sh --role planner issue get N --strict` with the actual
+Issue number and your current role. Check the labels and latest claim
+comment before deciding what to do. A failed command may have changed the
+Issue. Avoid automatic retries and rollbacks. See the
+[event outcomes](references/runtime-output.md#label-results).
+
 For an explicitly justified repair, use `--role planner issue priority N none`,
 or `--role <role> issue status N none`. Status clearing is limited to states
 that role may set; mixed unauthorized states reject the entire clear. These

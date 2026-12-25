@@ -32,7 +32,13 @@ fi
 echo "$*" >> "${STUB_LOG:?}"
 if [[ "${1:-}" == "auth" ]]; then exit 0; fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
-  printf 'title:\tstub issue\nstate:\topen\nauthor:\tstub_user\nlabels:\tp1, riper-research, riper-plan\ncomments:\t0\nassignees:\t\n--\nstub body\n'
+  if [[ "$*" == *"__ILOOP_LABELS_OK__"* ]]; then
+    awk 'END{print NR}' "$STUB_LOG.labels"
+    cat "$STUB_LOG.labels"
+    echo __ILOOP_LABELS_OK__
+    exit 0
+  fi
+  printf 'title:\tstub issue\nstate:\topen\nauthor:\tstub_user\nlabels:\t%s\ncomments:\t0\nassignees:\t\n--\nstub body\n' "$(paste -sd, "$STUB_LOG.labels")"
   exit 0
 fi
 if [[ "${1:-} ${2:-}" != "issue update" ]]; then
@@ -50,6 +56,10 @@ for a in "$@"; do
     echo "ERROR: label 'nonexistent' does not exist on this issue" >&2
     exit 1
   fi
+  case "$prev" in
+    --unlabel) grep -Fxv -- "$a" "$STUB_LOG.labels" > "$STUB_LOG.tmp" || true; mv "$STUB_LOG.tmp" "$STUB_LOG.labels" ;;
+    --label) grep -Fxq -- "$a" "$STUB_LOG.labels" || echo "$a" >> "$STUB_LOG.labels" ;;
+  esac
   prev="$a"
 done
 exit 0
@@ -62,6 +72,7 @@ RC=0; OUT=""; ERR=""; CALLS=""
 probe() {
   local log="$WORK/calls.log" errfile="$WORK/stderr"
   : > "$log"
+  printf 'p1\nriper-research\nriper-plan\n' > "$log.labels"
   RC=0
   OUT="$( cd "$WORK/proj" && STUB_LOG="$log" PATH="$WORK/bin:$PATH" bash "$GITOPS" "$@" 2>"$errfile" )" || RC=$?
   ERR="$(cat "$errfile" 2>/dev/null || true)"

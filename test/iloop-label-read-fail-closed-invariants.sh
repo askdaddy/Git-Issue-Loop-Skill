@@ -33,14 +33,13 @@ fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
   if [[ " $* " == *" --output json "* ]]; then
     case "${GLAB_MODE:-json}" in
-      json)
-        echo "__ILOOP_LABELS_OK__"
-        cat "${LABEL_STATE}"
-        exit 0 ;;
-      empty)
+      json|empty)
+        awk 'END{print NR}' "$LABEL_STATE"
+        cat "$LABEL_STATE"
         echo "__ILOOP_LABELS_OK__"
         exit 0 ;;
-      fallback|fail) exit 1 ;;
+      fallback) echo 'unknown flag: --jq' >&2; exit 1 ;;
+      fail) exit 1 ;;
     esac
   fi
   case "${GLAB_MODE:-json}" in
@@ -74,7 +73,7 @@ cat > "$WORK/teabin/tea" <<'STUB'
 # Real `tea issues <N> --output json` shape recorded from gitea 0.16.0 (#87).
 # The old stub emitted `index\tIssue\t<url>` TSV, which is not what tea prints;
 # replaying the real JSON is what stops "stub green, live broken".
-if [[ "${1:-}" == issues && " $* " == *" --output json "* && "${2:-}" =~ ^[0-9]+$ ]]; then
+if [[ "${1:-}" == issues && " $* " == *" --output json "* && " $* " == *" --fields index,url "* && "${2:-}" =~ ^[0-9]+$ ]]; then
   [[ "${STUB_LOG:-}" ]] && echo "$*" >> "${STUB_LOG}"
   printf '{\n\t"id": %s,\n\t"index": %s,\n\t"title": "stub issue %s",\n\t"state": "open",\n\t"url": "https://gitea.example.com/o/r/issues/%s"\n}\n' \
     "$(( ${2} + 100 ))" "${2}" "${2}" "${2}"
@@ -103,7 +102,7 @@ fi
 if [[ "${1:-}" == "issues" ]]; then
   if [[ " $* " == *" --output json "* && " $* " == *" --fields labels "* ]]; then
     case "${TEA_MODE:-json}" in
-      json)
+      json|empty)
         first=1
         printf '{"labels":['
         while IFS= read -r name; do
@@ -114,8 +113,8 @@ if [[ "${1:-}" == "issues" ]]; then
         done < "${LABEL_STATE}"
         printf ']}\n'
         exit 0 ;;
-      empty) echo '{"labels":[]}'; exit 0 ;;
-      fallback|fail) exit 1 ;;
+      fallback) echo 'flag provided but not defined: -fields' >&2; exit 1 ;;
+      fail) exit 1 ;;
     esac
   fi
   case "${TEA_MODE:-json}" in

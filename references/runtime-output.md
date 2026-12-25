@@ -60,7 +60,7 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 | `success` | 受覆盖操作返回成功。**不表示**阶段完成、验收 PASS 或后续步骤已执行 |
 | `denied` | 在任何远端写入前被角色权限拒绝（`ROLE-001`） |
 | `failed` | 受覆盖操作失败；副作用见 `side_effects` |
-| `partial` | 排他清理子步骤已完成但目标标签添加失败；或 none 清空已有删除子操作成功、随后删除失败。首次删除即失败不称部分完成，副作用仍可能 unknown |
+| `partial` | 有证据确认部分步骤完成，整体未完成或未获确认。显式 none 清空仍按已有删除成功后再失败判定，首次删除失败不称部分完成 |
 
 ### side_effects 语义
 
@@ -68,8 +68,23 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 |---|---|
 | `none` | 未发生远端写入（权限拒绝、guard、只读路径） |
 | `unknown` | 可能已发生远端写入，但当前证据不能确认；不得声称「没有写入」 |
-| `label-cleanup-only` | priority/status 的同族清理子步骤已完成，目标标签添加失败 |
+| `label-cleanup-only` | priority/status 仅确认同族清理步骤完成，添加调用失败。不能据此断定目标没有写入 |
 | `remote-write` | 受覆盖的远端写入调用返回成功 |
+
+<a id="label-results"></a>
+### 普通阶段和优先级设置的结果
+
+适用于 v0.6.24 之后包含 #112 的实现。旧版的 `completed` 可能仅代表添加调用成功。下表沿用 v1 字段，显式 `none` 清空不走添加流程。
+
+| 实际证据 | result | checkpoint | side_effects |
+|---|---|---|---|
+| 添加前仍有冲突或读不可信，无法证实局部变化 | `failed` | `family-cleanup-failed` | `unknown` |
+| 补删前后快照证实部分变体消失，仍有冲突 | `partial` | `family-cleanup-failed` | `unknown` |
+| 清理检查通过，添加调用非零 | `partial` | `add-failed` | `label-cleanup-only` |
+| 添加返回 0，目标缺失、冲突重现或写后读取失败 | `partial` | `write-failed` | `unknown` |
+| 添加成功且最终快照中同族仅有规范目标 | `success` | `completed` | `remote-write` |
+
+删除返回 0 也可能只是旧值原本不存在。添加前核验防止追加冲突目标，写后核验捕获未生效和并发变化。清理通过只证明当时没有冲突。写后实读不符与无法读取由 stderr 区分，`unknown` 表示写入影响无法完全确定。失败均非零退出，添加报错保留原退出码。停止分发并按[操作说明](../SKILL.md#标签写入的目标检查与显式修复)严格回读后再决定。
 
 ### run_id、event_id 与跨进程关联
 

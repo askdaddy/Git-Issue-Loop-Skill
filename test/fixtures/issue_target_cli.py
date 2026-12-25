@@ -61,6 +61,9 @@ def show_target(tool, args, target, mode):
         sys.exit(3)
     if tool == "tea":
         return tea_target(args[1], target, mode)
+    if mode == "wrong-number":
+        print("unknown")
+        return
     is_pr = target in ("pr", "pr-fallback")
     if tool == "gh" and args[0] == "pr" and not is_pr:
         sys.exit(1)
@@ -69,18 +72,42 @@ def show_target(tool, args, target, mode):
     print("pull-request" if is_pr else "issue" if target == "issue" else "unknown")
 
 
-def show_labels(tool, labels, directory, mode, kind):
+def show_labels(tool, labels, directory, mode, kind, query):
     reads = 1
     if directory:
         counter = directory / "reads"
         reads += int(counter.read_text())
         counter.write_text(str(reads))
+        added = (directory / "added").exists()
+        record(directory / "observations", ["after" if added else "before", labels])
+        if added and mode == "final-read-fail":
+            record(directory / "fault", mode)
+            sys.exit(4)
+        if mode in ("missing-field", "truncated"):
+            record(directory / "fault", mode)
+            if tool == "tea":
+                print('{"labels":[{"name":"p1"}]' if mode == "truncated" else '{"author":{"name":"p1"}}')
+            elif mode == "truncated":
+                print("2\np1")
+            else:
+                sys.exit(4)
+            return
     if mode == "read-fail" or (mode == "readback-fail" and reads > 1):
+        if directory:
+            record(directory / "fault", mode)
         sys.exit(4)
     if kind == "text-labels":
         print("labels: " + ", ".join(labels))
     elif tool == "tea":
-        print(json.dumps({"labels": [{"name": label} for label in labels]}))
+        data = {"labels": [{"name": label} for label in labels]}
+        if mode == "unrelated-name":
+            data["author"] = {"name": os.environ["OLD"]}
+        print(json.dumps(data))
+    elif "__ILOOP_LABELS_OK__" in query and "length" in query:
+        print(len(labels))
+        for label in labels:
+            print(label)
+        print("__ILOOP_LABELS_OK__")
     else:
         if tool == "glab":
             print("__ILOOP_LABELS_OK__")
@@ -98,13 +125,32 @@ def edit_labels(directory, labels, operation, label, mode):
     record(changes, [operation, label])
     if operation == "remove":
         fail_second = mode == "delete-second" and len(changes.read_text().splitlines()) == 2
-        if mode == "delete-fail" or fail_second:
+        if mode == "delete-fail" or fail_second or (mode == "old-error" and label in labels):
+            record(directory / "fault", mode)
+            if mode == "old-error":
+                sys.exit(9)
             sys.exit(7)
-        if mode != "retained":
+        if mode == "retained" or (mode == "partial" and label == os.environ["OLD"].upper()):
+            if label in labels:
+                record(directory / "fault", mode)
+        elif mode != "absent-error" or label in labels:
             labels = [item for item in labels if item != label]
-    elif label not in labels:
-        labels.append(label)
+        else:
+            record(directory / "fault", mode)
+            sys.exit(7)
+    else:
+        (directory / "added").touch()
+        if mode in ("add-fail", "lost-response", "unchanged", "reappeared", "uppercase"):
+            record(directory / "fault", mode)
+        if mode == "add-fail":
+            sys.exit(7)
+        if mode != "unchanged" and label not in labels:
+            labels.append(label.upper() if mode == "uppercase" else label)
+        if mode == "reappeared":
+            labels.append(os.environ["OLD"])
     (directory / "state").write_text("".join(item + "\n" for item in labels))
+    if operation == "add" and mode == "lost-response":
+        sys.exit(7)
 
 
 def main():
@@ -138,8 +184,10 @@ def main():
         return show_target(tool, args, target, mode)
     labels = (directory / "state").read_text().splitlines() if directory else []
     if kind in ("labels", "text-labels"):
-        return show_labels(tool, labels, directory, mode, kind)
+        return show_labels(tool, labels, directory, mode, kind, option(args, "--jq"))
     if directory:
+        if tool == "glab" and args[:2] == ["issue", "label"]:
+            return edit_labels(directory, labels, "add", args[-1], mode)
         add, remove = {
             "gh": ("--add-label", "--remove-label"),
             "glab": ("--label", "--unlabel"),
@@ -147,6 +195,10 @@ def main():
         }[tool]
         for flag, operation in ((remove, "remove"), (add, "add")):
             if flag in args:
+                if tool == "glab" and mode == "legacy" and operation == "add":
+                    print("unknown flag: --label", file=sys.stderr)
+                    record(directory / "fault", mode)
+                    sys.exit(1)
                 return edit_labels(directory, labels, operation, option(args, flag), mode)
     sys.exit(f"unsupported fixture request: {tool} {args}")
 

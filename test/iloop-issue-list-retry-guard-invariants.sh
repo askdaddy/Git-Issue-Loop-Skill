@@ -59,8 +59,14 @@ if [[ "${1:-} ${2:-}" == "issue list" ]]; then
 fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
   num="${3:-}"
-  # only the --json labels path is used by raw_issue_labels
-  if [[ -f "${GH_LABELDIR:-/dev/null}/$num" ]]; then cat "${GH_LABELDIR}/$num"; fi
+  f="${GH_LABELDIR:-/dev/null}/$num"
+  if [[ "$*" == *"__ILOOP_LABELS_OK__"* ]]; then
+    if [[ -f "$f" ]]; then awk 'END{print NR}' "$f"; else echo 0; fi
+    [[ ! -f "$f" ]] || cat "$f"
+    echo __ILOOP_LABELS_OK__
+  elif [[ -f "$f" ]]; then
+    cat "$f"
+  fi
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue edit" ]]; then

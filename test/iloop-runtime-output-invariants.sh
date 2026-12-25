@@ -51,12 +51,19 @@ case "$1 $2" in "auth status") exit 0 ;; esac
 if [[ "$1 $2" == "issue view" ]]; then
   if [[ " $* " == *" --json labels "* ]]; then
     [[ "${GH_LABELS_FAIL:-0}" == "1" ]] && exit 1
-    cat "${GH_LABELS:-/dev/null}"; exit 0
+    awk 'END{print NR}' "$GH_LABELS"
+    cat "$GH_LABELS"
+    echo __ILOOP_LABELS_OK__
+    exit 0
   fi
   echo "#7 stub"; exit 0
 fi
 if [[ "$1 $2" == "issue edit" ]]; then
   if [[ " $* " == *" --add-label "* && "${GH_ADD_FAIL:-0}" == "1" ]]; then exit 7; fi
+  case "$4" in
+    --remove-label) grep -Fxv -- "$5" "$GH_LABELS" > "$GH_LABELS.tmp" || true; mv "$GH_LABELS.tmp" "$GH_LABELS" ;;
+    --add-label) grep -Fxq -- "$5" "$GH_LABELS" || echo "$5" >> "$GH_LABELS" ;;
+  esac
   exit 0
 fi
 if [[ "$1 $2" == "issue comment" ]]; then
@@ -134,6 +141,7 @@ probe() {
 
   local outfile="$WORK/stdout" errfile="$WORK/stderr" evfile="$WORK/events" callfile="$WORK/calls.log"
   : > "$outfile"; : > "$errfile"; : > "$evfile"; : > "$callfile"
+  printf 'p1\nriper-plan\n' > "$WORK/labels"
   RC=0
   (
     cd "$repo"
