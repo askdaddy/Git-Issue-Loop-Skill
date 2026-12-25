@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# runtime-events.sh —— iloop.runtime.v1 结构化运行事件（opt-in，FD3 NDJSON）
+# runtime-events.sh —— iloop.runtime.v1 / v2 结构化运行事件（opt-in，FD3 NDJSON）
 #
 # 契约见 references/runtime-output.md。本文件由 git-ops.sh 显式 source，
 # 自身不产生任何顶层副作用。
@@ -32,6 +32,28 @@ _ILOOP_EVT_START=""
 _ILOOP_EVT_RUN_ID="unknown"
 _ILOOP_EVT_SKILL_TAG="unknown"
 _ILOOP_EVT_SKILL_SHA="unknown"
+
+# Presence selects v2 even when the carrier is malformed. Only validated
+# components can be used for correlation. This is not an authorization token.
+_iloop_context() {
+  _ILOOP_CTX_ISSUE=unknown
+  _ILOOP_CTX_RUN=unknown
+  _ILOOP_CTX_PREV=unknown
+  if [[ "$1" =~ ^v2:([1-9][0-9]*|unknown):(r-[0-9a-f]{32}|unknown):(r-[0-9a-f]{32}|unknown)$ ]]; then
+    _ILOOP_CTX_ISSUE="${BASH_REMATCH[1]}"
+    _ILOOP_CTX_RUN="${BASH_REMATCH[2]}"
+    _ILOOP_CTX_PREV="${BASH_REMATCH[3]}"
+    if [[ "$_ILOOP_CTX_RUN" == "$_ILOOP_CTX_PREV" || "$_ILOOP_CTX_ISSUE" == unknown ]]; then
+      _ILOOP_CTX_PREV=unknown
+    fi
+  fi
+}
+
+_ILOOP_EVT_VERSION=1
+if [[ -n "${ILOOP_CONTEXT+x}" ]]; then
+  _ILOOP_EVT_VERSION=2
+fi
+_iloop_context "${ILOOP_CONTEXT:-}"
 
 # 把自由值收敛为固定白名单字符；不符合的一律 unknown（脱敏兜底）。
 _iloop_evt_safe() {
@@ -96,7 +118,13 @@ _iloop_evt_arm() {
     *)                          _ILOOP_EVT_ROLE="unknown" ;;
   esac
 
-  if [[ -n "${ILOOP_RUN_ID:-}" ]]; then
+  if [[ "$_ILOOP_EVT_VERSION" == 2 ]]; then
+    if [[ "$_ILOOP_CTX_ISSUE" == "$_ILOOP_EVT_ISSUE" || "$_ILOOP_EVT_ISSUE" == unknown || "$_ILOOP_CTX_ISSUE" == unknown ]]; then
+      _ILOOP_EVT_RUN_ID="$_ILOOP_CTX_RUN"
+    else
+      _ILOOP_CTX_PREV=unknown
+    fi
+  elif [[ -n "${ILOOP_RUN_ID:-}" ]]; then
     # 用户显式传入：不合规即 unknown，绝不回显原值。
     if [[ "${ILOOP_RUN_ID}" =~ ^r-[0-9a-f]{32}$ ]]; then
       _ILOOP_EVT_RUN_ID="${ILOOP_RUN_ID}"
@@ -162,7 +190,7 @@ _iloop_evt_exit() {
 
   _iloop_evt_skill_meta
 
-  if [[ "${_ILOOP_EVT_RUN_ID}" == "unknown" ]]; then
+  if [[ "$_ILOOP_EVT_VERSION" == 1 && "${_ILOOP_EVT_RUN_ID}" == "unknown" ]]; then
     rid="$(_iloop_evt_rand_hex)" || rid=""
     # 用户显式传入的非法 run_id 保持 unknown，不因重试而替换成新 ID。
     [[ -z "${ILOOP_RUN_ID:-}" && -n "${rid}" ]] && _ILOOP_EVT_RUN_ID="r-${rid}"
@@ -180,17 +208,22 @@ _iloop_evt_exit() {
     *)       duration_json="${duration}" ;;
   esac
 
+  local extra=""
+  if [[ "$_ILOOP_EVT_VERSION" == 2 ]]; then
+    extra="$(printf ',"previous_run_id":"%s"' "$_ILOOP_CTX_PREV")"
+  fi
+
   # 子 shell 隔离写入：fd3 关闭 / 只读 / 管道断开 / 写入失败都只影响该子 shell。
   # 外层 stdout 也指向 /dev/null：某些 shell 在 `>&3` 失败时会把缓冲内容落回原 stdout，
   # 这里确保观测失败绝不污染调用者的标准输出。
   (
-    printf '{"schema":"iloop.runtime.v1","run_id":"%s","event_id":"%s","time":"%s","skill_tag":"%s","skill_sha":"%s","issue":"%s","role":"%s","action":"%s","result":"%s","rule":"%s","exit_code":%s,"duration_ms":%s,"checkpoint":"%s","side_effects":"%s"}\n' \
-      "${_ILOOP_EVT_RUN_ID}" "${eid}" "${ts}" \
+    printf '{"schema":"iloop.runtime.v%s","run_id":"%s","event_id":"%s","time":"%s","skill_tag":"%s","skill_sha":"%s","issue":"%s","role":"%s","action":"%s","result":"%s","rule":"%s","exit_code":%s,"duration_ms":%s,"checkpoint":"%s","side_effects":"%s"%s}\n' \
+      "$_ILOOP_EVT_VERSION" "${_ILOOP_EVT_RUN_ID}" "${eid}" "${ts}" \
       "${_ILOOP_EVT_SKILL_TAG}" "${_ILOOP_EVT_SKILL_SHA}" \
       "${_ILOOP_EVT_ISSUE}" "${_ILOOP_EVT_ROLE}" "${_ILOOP_EVT_ACTION}" \
       "${_ILOOP_EVT_RESULT}" "${_ILOOP_EVT_RULE}" \
       "${exit_json}" "${duration_json}" \
-      "${_ILOOP_EVT_CHECKPOINT}" "${_ILOOP_EVT_SIDE_EFFECTS}" >&3
+      "${_ILOOP_EVT_CHECKPOINT}" "${_ILOOP_EVT_SIDE_EFFECTS}" "$extra" >&3
   ) >/dev/null 2>/dev/null || true
 
   return 0
