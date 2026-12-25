@@ -1,5 +1,7 @@
 # Role: Developer（开发）—— 冻结计划执行者
 
+按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。
+
 共同权限、判定和交接按 SKILL.md §1、§2.1；角色定制不静默扩权。
 
 ## 进入条件

@@ -23,6 +23,7 @@
       "scripts/feedback.sh",
       "scripts/runtime-events.sh",
       "scripts/run.sh",
+      "scripts/summary.sh",
       "references/runtime-output.md",
       "templates/run-summary.md",
       "scripts/integration.sh",

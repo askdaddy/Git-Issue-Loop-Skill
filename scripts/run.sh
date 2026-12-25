@@ -6,7 +6,7 @@ source "$here/runtime-events.sh"
 
 usage() {
   echo 'run.sh start ISSUE [-- PROGRAM ...] | resume ISSUE PREVIOUS_CONTEXT [-- PROGRAM ...]' >&2
-  echo 'run.sh [--context CONTEXT] --role ROLE ... | events' >&2
+  echo 'run.sh [--context CONTEXT] --role ROLE ... | render NODE BODY | events' >&2
   exit 2
 }
 
@@ -71,4 +71,11 @@ esac
 # A lost host binding is observable as unknown. Do not silently mint four
 # unrelated identities in the children. Direct git-ops.sh remains v1.
 export ILOOP_CONTEXT="${ILOOP_CONTEXT:-unknown}"
+if [[ "${1:-}" == render ]]; then
+  [[ $# == 3 ]] || usage
+  _iloop_context "$ILOOP_CONTEXT"
+  source "$here/summary.sh"
+  summary_render "$2" "$3"
+  exit
+fi
 exec bash "$here/git-ops.sh" "$@"

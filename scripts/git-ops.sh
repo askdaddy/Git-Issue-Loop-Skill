@@ -96,6 +96,7 @@ Commands:
   git-ops.sh issue list [--state open|closed|all] [--status <riper-*>] [--priority <p0|p1|p2|p3>]
       按优先级 p0→p3 排序。glab 用结构化列表筛选，旧版缺少该能力时提示降级，请用 issue get <N> --strict 补查。
   git-ops.sh issue get <num> [--strict]            获取正文与评论；strict 时任一读取失败即停止
+  git-ops.sh issue summary <num> <node> "<content>" [--recover]  在 run.sh 上下文中核对阶段摘要
   git-ops.sh issue comment <num> "<content>"       给 Issue 添加评论
   git-ops.sh issue create "<title>" "<body>"       创建新 Issue
   git-ops.sh issue close <num>                     关闭 Issue
@@ -3221,6 +3222,12 @@ main() {
         get)
           [[ $# -eq 1 || ( $# -eq 2 && "$2" == "--strict" ) ]] || usage
           cmd_issue_get "$@"
+          ;;
+        summary)
+          [[ $# == 3 || ( $# == 4 && "$4" == --recover ) ]] || usage
+          _iloop_evt_v2 issue.summary "$1" "$2"
+          source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/summary.sh"
+          cmd_issue_summary "$@"
           ;;
         comment)
           [[ $# -eq 2 ]] || usage
