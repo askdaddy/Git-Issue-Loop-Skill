@@ -1298,45 +1298,165 @@ raw_issue_labels() {
   esac
 }
 
-# 大小写不敏感的同族排他清理（两步，兼顾 #14 读独立性与 #19 大小写变体）：
-#   步骤1：无条件移除全族规范形（除 keep）——不依赖读取，即使 raw_issue_labels 失败
-#          也能清掉小写规范标签（保留 #14「移除不依赖文本解析」的健壮性契约）。
-#   步骤2：再读 Issue 现有标签，补移「小写属于本族但本身非规范形」的大小写变体
-#          （如 P0 之于 p0）——根因：GitLab 大小写敏感，deepwiki/历史遗留的大写变体
-#          精确匹配清不掉，与新加小写并存为「P0p0」且每次设置复发。读取失败则本步跳过，
-#          步骤1 已兜底规范形。
-# 用法：raw_label_remove_family_ci <num> <keep> <family-member>...（keep 为空则清全族）
+# tea 详情没有内置 jq。只投影顶层 labels 数组，跳过 author 等其他对象；
+# 必须读完整个响应，不能把半截 JSON、缺字段或其他对象中的 name 当成标签。
+tea_set_labels() {
+  LC_ALL=C awk '
+    function take(c) {
+      sub(/^[ \t\r\n]+/, "", rest)
+      if (substr(rest,1,1) != c) return 0
+      rest=substr(rest,2); return 1
+    }
+    function str(    v) {
+      sub(/^[ \t\r\n]+/, "", rest)
+      if (!match(rest, /^"([^"\\[:cntrl:]]|\\(["\\\/bfnrt]|u[[:xdigit:]]{4}))*"/)) exit 1
+      v=substr(rest,2,RLENGTH-2); rest=substr(rest,RLENGTH+1)
+      return v
+    }
+    function value(kind, depth,    obj, end, key, child, seen, name) {
+      if (depth > 64) exit 1
+      obj=take("{")
+      if (obj || take("[")) {
+        if ((kind=="issue" || kind=="label") && !obj || kind=="labels" && obj) exit 1
+        end=obj ? "}" : "]"
+        if (!take(end)) {
+          do {
+            child=""
+            if (obj) {
+              key=str()
+              if (!take(":")) exit 1
+              if (kind=="issue" && key=="labels") child="labels"
+              if (kind=="label" && key=="name") child="name"
+              if (child!="" && ++seen>1) exit 1
+            } else if (kind=="labels") child="label"
+            value(child, depth+1)
+          } while (take(","))
+          if (!take(end)) exit 1
+        }
+        if (kind=="name" || (kind=="issue" || kind=="label") && !seen) exit 1
+      } else if (substr(rest,1,1)=="\"") {
+        if (kind=="issue" || kind=="labels") exit 1
+        name=str()
+        if (kind=="label" || kind=="name") {
+          # Managed names are plain ASCII. Never guess an escaped spelling.
+          if (name=="" || name ~ /\\/) exit 1
+          print name
+        }
+      } else {
+        if (kind!="" || !match(rest,/^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)) exit 1
+        rest=substr(rest,RLENGTH+1)
+      }
+    }
+    { rest=rest $0 "\n" }
+    END { value("issue",0); if (rest !~ /^[ \t\r\n]*$/) exit 1 }
+  '
+}
+
+# 普通设置专用的完整快照。gh/glab 的结束标记在所有标签验证通过后才出现。
+# 旧版只有明确不支持结构化选项时才读文本头部，避免把正文或网络错误当作空集。
+read_set_labels() {
+  local num="$1" plat out query
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  query='
+    .labels | if type!="array" then error("labels") else
+      map(if type=="object" then .name else . end |
+        if type!="string" or .=="" or test("[\\x00\\r\\n]") then error("label") else . end)
+      | length, .[], "__ILOOP_LABELS_OK__"
+    end'
+  case "$plat" in
+    gh|glab)
+      local -a format=(--json labels)
+      [[ "$plat" != glab ]] || format=(--output json)
+      if out="$("$plat" issue view "$num" "${format[@]}" --jq "$query" 2>&1)"; then
+        [[ "${out##*$'\n'}" == __ILOOP_LABELS_OK__ ]] || return 1
+        awk 'NR==1 {if ($0 !~ /^[0-9]+$/) exit 1; n=$0; next}
+             NR<=n+1 {if (!length) exit 1; print}
+             END {if (NR!=n+2) exit 1}' <<< "$out"
+        return
+      fi
+      [[ "$plat" == glab && "$out" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --(jq|output)($|[[:space:]]) ]] || return 1
+      out="$(glab issue view "$num" 2>/dev/null)" || return 1
+      ;;
+    tea)
+      if out="$(tea_cmd issues "$num" --output json --fields labels 2>&1)"; then
+        tea_set_labels <<< "$out"
+        return
+      fi
+      [[ "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]] || return 1
+      out="$(tea_cmd issues "$num" 2>/dev/null)" || return 1
+      ;;
+    *) return 1 ;;
+  esac
+  awk '
+    /^--$/ {exit}
+    /^[Ll]abels:[ \t]*/ {
+      fields++; sub(/^[Ll]abels:[ \t]*/, "")
+      if ($0=="") next
+      count=split($0, labels, ",")
+      for (i=1;i<=count;i++) {
+        gsub(/^[ \t]+|[ \t]+$/, "", labels[i])
+        if (labels[i]=="") exit 1
+        print labels[i]
+      }
+    }
+    END {if (fields!=1) exit 1}
+  ' <<< "$out"
+}
+
+# 只取本族完整名称，保留实际拼写。读取或解析中途失败时不暴露部分结果。
+read_issue_family() {
+  local labels
+  if [[ "$2" == "$RETRY_LABELS" ]]; then
+    labels="$(raw_issue_labels "$1")" || return 1
+  else
+    labels="$(read_set_labels "$1")" || return 1
+  fi
+  LC_ALL=C awk -v family="$2" '
+    BEGIN {n=split(family, names, " "); for (i=1;i<=n;i++) member[names[i]]=1}
+    tolower($0) in member {print}
+  ' <<< "$labels"
+}
+
+# #14 先按规范名移除，不依赖文本读取。retry 保持原有尽力清理策略。
 raw_label_remove_family_ci() {
-  local num="$1" keep="$2"; shift 2
-  local f actual actual_lc f_lc infamily is_canonical current
-  # 步骤1：无条件移除全族规范形（除 keep）
-  for f in "$@"; do
-    [[ "${f}" == "${keep}" ]] && continue
-    raw_label_remove "${num}" "${f}" || true
+  local num="$1" keep="$2" family="$3"
+  local f actual current remaining variants="" result=failed evidence=""
+  for f in $family; do
+    [[ "$f" == "$keep" ]] || raw_label_remove "$num" "$f" || true
   done
-  # 步骤2：补移大小写变体（仅非规范形，避免与步骤1重复调用）
-  if ! current="$(raw_issue_labels "${num}")"; then
-    log_error "无法读取 Issue #${num} 的实际标签，不能保证同族标签排他；已停止添加目标标签。"
+  if ! current="$(read_issue_family "$num" "$family")"; then
+    log_error "无法读取 Issue #$num 的实际标签，不能保证同族标签排他；可能已删除部分标签，已停止添加，请严格回读。"
+    _iloop_evt_mark failed unknown family-cleanup-failed unknown
     return 1
   fi
+  # 只补删非规范拼写，不重试已执行过的规范名删除。
   while IFS= read -r actual; do
-    [[ -z "${actual}" ]] && continue
-    [[ "${actual}" == "${keep}" ]] && continue
-    is_canonical=0
-    for f in "$@"; do
-      [[ "${actual}" == "${f}" ]] && { is_canonical=1; break; }
-    done
-    [[ "${is_canonical}" -eq 1 ]] && continue
-    actual_lc="$(printf '%s' "${actual}" | tr '[:upper:]' '[:lower:]')"
-    infamily=0
-    for f in "$@"; do
-      f_lc="$(printf '%s' "${f}" | tr '[:upper:]' '[:lower:]')"
-      [[ "${actual_lc}" == "${f_lc}" ]] && { infamily=1; break; }
-    done
-    if [[ "${infamily}" -eq 1 ]]; then
-      raw_label_remove "${num}" "${actual}" || true
+    [[ -n "$actual" ]] || continue
+    case " $family " in *" $actual "*) continue ;; esac
+    raw_label_remove "$num" "$actual" || true
+    variants+="$actual"$'\n'
+  done <<< "$current"
+  [[ "$family" != "$RETRY_LABELS" ]] || return 0
+
+  remaining="$current"
+  if [[ -n "$variants" ]] && ! remaining="$(read_issue_family "$num" "$family")"; then
+    log_error "补删变体后回读失败，不能保证同族标签排他；删除结果未知，已停止添加，请严格回读。"
+    _iloop_evt_mark failed unknown family-cleanup-failed unknown
+    return 1
+  fi
+  [[ -z "$remaining" || "$remaining" == "$keep" ]] && return 0
+  while IFS= read -r actual; do
+    [[ -n "$actual" ]] || continue
+    if ! grep -Fxq -- "$actual" <<< "$remaining"; then
+      result=partial
+      evidence="已确认变体 $actual 消失。"
+      break
     fi
-  done <<< "${current}"
+  done <<< "$variants"
+  log_error "清理后仍有同族冲突，已停止添加。${evidence}其余变更未知，请严格回读。"
+  _iloop_evt_mark "$result" unknown family-cleanup-failed unknown
+  return 1
 }
 
 # 取远端「仓库级」全部标签名（每行一个），供 doctor 校验标签体系是否就绪。
@@ -1546,8 +1666,7 @@ cmd_issue_priority() {
   if [[ "${priority}" == none ]]; then clear_issue_family "${num}" priority; return; fi
 
   # 排他性保证：同族其他优先级标签一律移除（大小写不敏感，含 P0 之类变体）
-  if ! raw_label_remove_family_ci "${num}" "${priority}" ${PRIORITY_LABELS}; then
-    _iloop_evt_mark "failed" "unknown" "family-cleanup-failed" "unknown"
+  if ! raw_label_remove_family_ci "${num}" "${priority}" "$PRIORITY_LABELS"; then
     return 1
   fi
   _iloop_evt_mark "" "" "family-cleaned" ""
@@ -1579,8 +1698,7 @@ cmd_issue_status() {
   require_issue_target "${num}" || return 1
 
   # 排他性保证：同族其他状态标签一律移除（大小写不敏感，含大写变体）
-  if ! raw_label_remove_family_ci "${num}" "${status}" ${STATUS_LABELS}; then
-    _iloop_evt_mark "failed" "unknown" "family-cleanup-failed" "unknown"
+  if ! raw_label_remove_family_ci "${num}" "${status}" "$STATUS_LABELS"; then
     return 1
   fi
   _iloop_evt_mark "" "" "family-cleaned" ""
@@ -1630,7 +1748,7 @@ cmd_issue_retry() {
       printf '%s\n' "${cur}"
       ;;
     reset)
-      raw_label_remove_family_ci "${num}" "" ${RETRY_LABELS} || return 1
+      raw_label_remove_family_ci "${num}" "" "$RETRY_LABELS" || return 1
       log_info "重试计数已清零（移除全部 riper-retry-* 标签）。"
       ;;
     incr)
@@ -1640,7 +1758,7 @@ cmd_issue_retry() {
       fi
       local next=$((cur + 1))
       # 排他：先移除同族其他 retry 标签（大小写不敏感），再写入 next
-      raw_label_remove_family_ci "${num}" "riper-retry-${next}" ${RETRY_LABELS} || return 1
+      raw_label_remove_family_ci "${num}" "riper-retry-${next}" "$RETRY_LABELS" || return 1
       raw_label_add "${num}" "riper-retry-${next}"
       log_info "重试计数已登记为 riper-retry-${next}（同族已排他清理）。"
       ;;
