@@ -4,6 +4,38 @@
 
 观测层分两部分：**脚本运行事件**（机器可读，opt-in）与**阶段摘要**（对话与 Issue 评论，人可读）。二者都是观测结果，不等于阶段完成或验收 PASS。
 
+## 版本和标准入口
+
+| 调用路径 | 采集开启时 | 关联范围 |
+|---|---|---|
+| v0.6.24 或当前直接调用 `git-ops.sh`，无 `ILOOP_CONTEXT` | `iloop.runtime.v1`，字段集见 A | 默认单进程，可传合法 `ILOOP_RUN_ID`。旧数据缺失的字段为 unknown |
+| 当前源码 `run.sh` 或继承其任务上下文的 `git-ops.sh` | `iloop.runtime.v2`，保留 A 的公共字段，扩展见下表 | 本轮。采集关闭也能渲染同号摘要。一次调用只发一种版本 |
+
+按[中文入口](../README_CN.md)启动。宿主为每轮执行一次 `bash scripts/run.sh start 42`，将输出作为单个参数绑定到 `bash scripts/run.sh --context "$ctx"`，每次工具调用都复用这个前缀。新 shell 无须继承旧 shell 的 export。也可一次启动 `bash scripts/run.sh start 42 -- bash workflow.sh`，任务内直接执行 `git-ops.sh`。上下文只包含版本、工单、当前与前序编号，不含凭据，不授予任何权限。切换任务或仓库时丢弃原绑定，并清除旧的显式覆盖。相同工单并行也要分别启动。
+
+`start` 在没有覆盖时生成随机编号，支持合法的显式 `ILOOP_RUN_ID`。非法覆盖、随机源故障、丢失或损坏的上下文不补造关联。工单不符时事件不沿用旧号。角色切换沿用本轮，暂停记录原节点。严格核对后执行 `bash scripts/run.sh resume 42 "$prior"`，以返回值替换绑定，节点从 1 重新编号。证据缺失或冲突用 `unknown` 代替旧句柄，不能套用其他同票会话。编号未知时仅保留本地说明，不用作有效键。
+
+### v2 终态
+
+新增字符串字段 `previous_run_id`、`target`、`verification`、`observed`、`pr`、`node`，不适用或无证据均为 `unknown`。`verification` 取 `confirmed`、`mismatch` 或 `unknown`。`observed` 只含本次实际读取的白名单结果。下表中的判据均限于该次调用。保留 A 的四个动作及 #112 的失败分界。
+
+| 动作 | 核验与 checkpoint |
+|---|---|
+| `issue.status` / `issue.priority` | target 为规范阶段、p0–p3 或 `none`。核验通过时 observed 与目标相同。实读不符报告可识别的单值、`none` 或 `conflict`。清理后添加失败与写后无法回读均不确认最终值 |
+| `issue.claim.get` / `issue.claim.claim` / `issue.claim.release` | 读取 `claimed` 或 `unclaimed`。重复认领 `already-claimed`，无需释放 `unchanged`。两步返回 `audited`，标签调用成功但审计失败为 `partial / audit-failed`，两步均失败为 `failed`。移除报错但审计返回为 `partial / removal-uncertain`，可伴随退出 0。内部评论不另发事件 |
+| `issue.retry.get` / `issue.retry.incr` / `issue.retry.reset` | 读到计数为数字字符串。达到上限 `retry-limit`，越权 `ROLE-001 / permission-denied`。仅已有读取证实空族时确认清零。增量调用返回 `returned` 不确认写后值。已读到原计数消失且新增报错才报局部完成 |
+| `issue.close` / `integration.push` / `integration.pr-create` | 越权无写入，执行错误与角色拒绝分开。`returned` 只表示调用成功。`remote-write` 表示至少一个写步骤成功返回，不能推出远端最终状态 |
+| `integration.pr-list` / `integration.pr-view` | `empty` 无输出，`rows` 有列表输出，`read` 详情有返回，`query-failed` 查询报错。`pr` 取查看参数，`issue` 仅取已绑定的明确关联，未知目标使用 `start unknown`。详情仍须按[集成契约](integration.md)核对编号、分支、SHA 和分页 |
+| `issue.summary` | 正整数 `node`。`published` 发布已回读，`recovered` 写入报错但回读确认，`reused` 已有唯一同文。`lookup-uncertain` 查重不确定，`receipt-uncertain` 写后未确认，均停止。事件不含正文和评论地址 |
+
+例如开发角色请求 `riper-review`，添加成功后读到空族，事件为 `partial / write-failed`，`target=riper-review`、`verification=mismatch`、`observed=none`。同样请求改成 `riper-blocked` 且回读失败，目标随之改变，后两项均为 `unknown`。开发角色关票则为 `denied / ROLE-001 / permission-denied / none`，无需调用平台。
+
+### 重放与离线复核
+
+`bash scripts/run.sh events < events.ndjson` 读取脚本原始单行 NDJSON。仅接收原始扁平格式，勿先重排字段或格式化。当前输入内相同有效 `event_id` 且逐字相同只输出一次，异文冲突或格式错退出非零，丢弃该批输出并排查。编号不同的调用分别保留，缺失或 `unknown` 逐行保留，不能据此判断唯一次数。不建统计库。
+
+从仓库根目录执行 `bash test/iloop-runtime-v2-invariants.sh` 复核独立进程、并行任务、角色交接、暂停恢复、写失败、拒绝、摘要冲突和通道故障。四次调用应得 4 条、1 个 run、4 个事件编号，两轮并行为 8 / 2 / 8，四条追加一条副本后为 5 行、4 个动作。模拟 CLI 验证分支和轨迹，真实宿主绑定和线上写入需分别列证。
+
 ## A. 结构化运行事件（iloop.runtime.v1）
 
 ### 启用与通道
@@ -134,6 +166,13 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 
 ### 写回规则
 
+按任务递增分配节点。把[模板](../templates/run-summary.md)首行以下的标题与正文传给绑定入口 `render 2 "$body"` 或 `--role developer issue summary 42 2 "$body"`。入口补首行。恢复首节点有前序证据时自动附上 `previous_run_id`。同一键重核必须使用原绑定、节点和原文。
+
+写前从当前仓库的指定 Issue 读取独立评论，校验编号、可见总数和稳定 ID。gh 比较详情总数和结构化评论，glab 要求可见 notes 与用户评论总数对应。缺字段、超过可见页、格式不兼容或 tea 缺少已核实的无损投影时暂停，不以人读表格冒充完整快照。该限制仅针对自动摘要，普通业务评论权限不变。工单正文不参与匹配。独立标记可在首行、标题后或末尾。排除围栏代码、缩进、引用、模板占位和非法值。只统一 CRLF，忽略标记本身和外围空行，保留正文内部差异。
+
+首次未命中才写一次，随后即使写调用报错也回读。唯一同键同文打印实际 `comment_id`。异文、多条或不确定时停止，原命令追加 `--recover` 只读，不自动重发。并发读写没有事务保证。该流程与 fd 3 开关无关。
+
+
 - 对话摘要：每次启动、交接、暂停、恢复、结束时都给出。
 - Issue 评论：仅针对**已存在且已获授权**的业务 Issue，在关键节点或合理批次写回；不逐命令刷屏。
 - 不写评论的场景：help、只读候选列表、Issue 尚未创建、目标未确认、只读审计。观测需求不额外建票。
@@ -157,15 +196,15 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 阶段摘要（Issue 评论）：
 
 ```markdown
-# 阶段摘要
-
 <!-- iloop-summary run_id=r-0123456789abcdef0123456789abcdef node=2 -->
+# 阶段摘要
 
 - 节点: stage-handoff
 - 当前阶段 / 角色: [E] 执行 → [R] 审查 / 开发 → QA
 - 进入依据: [script-observed] 状态标签已切到 `riper-review`；[agent-declared] 计划步骤 1–2 已完成
 - 已完成: 事件契约实现与文档；既有 19 组不变量测试通过
-- 未完成: QA 黑盒验收尚未执行
+- 未完成: [unverified] QA 黑盒验收尚未执行
+- 等待原因: 无
 - 下一步: QA 按冻结 plan 第 3 步验收
 - 证据: 事件 run_id（见上）与提交 SHA
 ```

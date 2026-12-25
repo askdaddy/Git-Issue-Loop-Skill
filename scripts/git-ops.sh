@@ -96,6 +96,7 @@ Commands:
   git-ops.sh issue list [--state open|closed|all] [--status <riper-*>] [--priority <p0|p1|p2|p3>]
       按优先级 p0→p3 排序。glab 用结构化列表筛选，旧版缺少该能力时提示降级，请用 issue get <N> --strict 补查。
   git-ops.sh issue get <num> [--strict]            获取正文与评论；strict 时任一读取失败即停止
+  git-ops.sh issue summary <num> <node> "<content>" [--recover]  在 run.sh 上下文中核对阶段摘要
   git-ops.sh issue comment <num> "<content>"       给 Issue 添加评论
   git-ops.sh issue create "<title>" "<body>"       创建新 Issue
   git-ops.sh issue close <num>                     关闭 Issue
@@ -544,6 +545,7 @@ check_permission() {
   case "${ROLE}" in
     planner|developer|reviewer) ;;
     *)
+      if [[ "$_ILOOP_EVT_VERSION" == 2 ]]; then _iloop_evt_mark denied ROLE-001 permission-denied none; fi
       log_error "未知角色：${ROLE}（应为 planner / developer / reviewer）。"
       exit 1
       ;;
@@ -897,6 +899,8 @@ cmd_issue_comment() {
         ;;
     esac
   } || write_rc=$?
+  # Nested audit / summary writes are owned by the outer action.
+  case "$_ILOOP_EVT_ACTION" in issue.claim.*|issue.summary) return "$write_rc" ;; esac
   if [[ "${write_rc}" -ne 0 ]]; then
     _iloop_evt_mark "failed" "unknown" "write-failed" "unknown"
     return "${write_rc}"
@@ -1103,6 +1107,7 @@ clear_issue_family() {
     member=0
     if [[ "${family}" == priority ]]; then is_priority_label "${lc}" && member=1; else is_status_label "${lc}" && member=1; fi
     if [[ "${member}" -eq 1 ]]; then
+      _iloop_evt_family mismatch "$lc"
       log_error "清空后仍存在 ${family} 族标签，结果未确认；未自动重试。"
       _iloop_evt_mark "failed" "unknown" "family-cleanup-failed" "unknown"
       return 1
@@ -1113,6 +1118,7 @@ clear_issue_family() {
   else
     _iloop_evt_mark "success" "unknown" "completed" "none"
   fi
+  _iloop_evt_family confirmed
   log_info "已清空 ${family} 族标签（回读确认，无关标签未写入）。"
 }
 
@@ -1222,7 +1228,10 @@ raw_label_add() {
 }
 
 # 移除 Issue 标签（尽力而为：目标标签不存在时不报错）
+# The release operation also needs the best-effort removal outcome.
+remove_failed=0
 raw_label_remove() {
+  remove_failed=0
   local num="$1" label="$2"
   local __plat
   __plat="$(detect_platform)" || exit 1
@@ -1230,7 +1239,7 @@ raw_label_remove() {
     gh)
       require_cli gh
       gh issue edit "${num}" --remove-label "${label}" >/dev/null 2>/dev/null \
-        || log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"
+        || { remove_failed=1; log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"; }
       ;;
     glab)
       require_cli glab
@@ -1238,13 +1247,13 @@ raw_label_remove() {
       # glab 1.118 输出键为小写 labels:（大写匹配恒为空），且 --label 为增量语义，
       # 「取现有标签剔除后整体覆盖」并不成立
       glab issue update "${num}" --unlabel "${label}" >/dev/null 2>/dev/null \
-        || log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"
+        || { remove_failed=1; log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"; }
       ;;
     tea)
       require_cli tea
       # tea 0.15.1 移除标签走 issues edit --remove-labels（issues 视图无 --unlabel flag）
       tea_cmd issues edit "${num}" --remove-labels "${label}" >/dev/null 2>/dev/null \
-        || log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"
+        || { remove_failed=1; log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"; }
       ;;
   esac
 }
@@ -1444,7 +1453,12 @@ raw_label_remove_family_ci() {
     raw_label_remove "$num" "$actual" || true
     variants+="$actual"$'\n'
   done <<< "$current"
-  [[ "$family" != "$RETRY_LABELS" ]] || return 0
+  if [[ "$family" == "$RETRY_LABELS" ]]; then
+    # The existing read is before variant cleanup. A nonempty result is
+    # therefore not necessarily the final set.
+    if [[ -z "$current" ]]; then _ILOOP_RETRY_EMPTY=1; fi
+    return 0
+  fi
 
   remaining="$current"
   if [[ -n "$variants" ]] && ! remaining="$(read_issue_family "$num" "$family")"; then
@@ -1461,6 +1475,7 @@ raw_label_remove_family_ci() {
       break
     fi
   done <<< "$variants"
+  _iloop_evt_family mismatch "$remaining"
   log_error "清理后仍有同族冲突，已停止添加。${evidence}其余变更未知，请严格回读。"
   _iloop_evt_mark "$result" unknown family-cleanup-failed unknown
   return 1
@@ -1674,8 +1689,10 @@ set_issue_family() {
   if ! final="$(read_issue_family "$num" "$family")"; then
     reason="写后回读失败，最终标签未知"
   elif [[ "$final" != "$target" ]]; then
+    _iloop_evt_family mismatch "$final"
     reason="写后回读不符，同族标签未满足唯一规范目标 $target"
   else
+    _iloop_evt_family confirmed
     _iloop_evt_mark success unknown completed remote-write
     return 0
   fi
@@ -1730,7 +1747,7 @@ cmd_issue_status() {
 # 跨族安全：仅触碰 RETRY_LABELS，绝不影响 p0~p3 与 riper-* 状态标签。
 # ---------------------------------------------------------------------------
 cmd_issue_retry() {
-  local num="$1" action="$2"
+  local num="$1" action="$2" _ILOOP_RETRY_EMPTY=0
   case "${action}" in
     incr) check_permission retry-incr; require_issue_target "${num}" || return 1 ;;
     reset) check_permission retry-read; require_issue_target "${num}" || return 1 ;;
@@ -1753,21 +1770,43 @@ cmd_issue_retry() {
   case "${action}" in
     get)
       check_permission retry-read
+      _ILOOP_EVT_OBSERVED="$cur"
+      _ILOOP_EVT_VERIFICATION=confirmed
+      _iloop_evt_mark success unknown read none
       printf '%s\n' "${cur}"
       ;;
     reset)
       raw_label_remove_family_ci "${num}" "" "$RETRY_LABELS" || return 1
+      _ILOOP_EVT_TARGET=0
+      if [[ "$_ILOOP_RETRY_EMPTY" == 1 ]]; then
+        _ILOOP_EVT_OBSERVED=0
+        _ILOOP_EVT_VERIFICATION=confirmed
+        _iloop_evt_mark success unknown cleared unknown
+        if [[ "$cur" != 0 ]]; then _iloop_evt_mark "" "" "" remote-write; fi
+      else
+        _iloop_evt_mark success unknown returned unknown
+      fi
       log_info "重试计数已清零（移除全部 riper-retry-* 标签）。"
       ;;
     incr)
       if [[ "${cur}" -ge 3 ]]; then
+        _ILOOP_EVT_OBSERVED="$cur"
+        _iloop_evt_mark denied unknown retry-limit none
         log_error "已达重试上限 3 次（当前 riper-retry-${cur}），应转 riper-blocked 等待人工介入，不再自增。"
         exit 1
       fi
-      local next=$((cur + 1))
+      local next=$((cur + 1)) add_rc=0
+      _ILOOP_EVT_TARGET="$next"
       # 排他：先移除同族其他 retry 标签（大小写不敏感），再写入 next
       raw_label_remove_family_ci "${num}" "riper-retry-${next}" "$RETRY_LABELS" || return 1
-      raw_label_add "${num}" "riper-retry-${next}"
+      raw_label_add "${num}" "riper-retry-${next}" || add_rc=$?
+      if [[ "$add_rc" != 0 ]]; then
+        if [[ "$cur" != 0 && "$_ILOOP_RETRY_EMPTY" == 1 ]]; then
+          _iloop_evt_mark partial unknown add-failed label-cleanup-only
+        fi
+        return "$add_rc"
+      fi
+      _iloop_evt_mark success unknown returned remote-write
       log_info "重试计数已登记为 riper-retry-${next}（同族已排他清理）。"
       ;;
     *)
@@ -1812,6 +1851,21 @@ claim_audit_body() {
 # 跨族安全：仅触碰 CLAIM_LABELS，绝不影响 p0~p3 / riper-* 状态 / riper-retry-*。
 # 尽力而为：读后写非原子，真·同时竞态可能双双通过检查；同机硬闸是 workspace 分支快失败。
 # ---------------------------------------------------------------------------
+claim_audit_write() {
+  # A zero exit from the label call is evidence for that step only.
+  if [[ "$3" == 0 ]]; then
+    _iloop_evt_mark partial unknown audit-failed remote-write
+  else
+    _iloop_evt_mark failed unknown audit-failed unknown
+  fi
+  cmd_issue_comment "$2" "$(claim_audit_body "$1" "$2")"
+  if [[ "$3" == 0 ]]; then
+    _iloop_evt_mark success unknown audited remote-write
+  else
+    _iloop_evt_mark partial unknown removal-uncertain remote-write
+  fi
+}
+
 cmd_issue_claim() {
   local num="$1" action="$2"
 
@@ -1830,11 +1884,16 @@ cmd_issue_claim() {
   case "${action}" in
     get)
       check_permission claim-read
+      _ILOOP_EVT_VERIFICATION=confirmed
+      _ILOOP_EVT_OBSERVED=unclaimed
+      if [[ "$claimed" == 1 ]]; then _ILOOP_EVT_OBSERVED=claimed; fi
+      _iloop_evt_mark success unknown read none
       if [[ "${claimed}" -eq 1 ]]; then printf '%s\n' "claimed"; else printf '%s\n' "unclaimed"; fi
       ;;
     claim)
       check_permission claim-write
       if [[ "${claimed}" -eq 1 ]]; then
+        _iloop_evt_mark denied unknown already-claimed none
         # C7：不抢占。回显既有认领信号，处置权交回人工/用户。
         log_error "Issue #${num} 已被认领（存在 riper-claimed 标签）——本脚本不会抢占。"
         log_error "请查看该 Issue 最近的认领评论确认持有者（会话/时间/worktree/分支）："
@@ -1843,17 +1902,20 @@ cmd_issue_claim() {
         exit 1
       fi
       raw_label_add "${num}" "riper-claimed"
-      cmd_issue_comment "${num}" "$(claim_audit_body claim "${num}")"
+      claim_audit_write claim "$num" 0
       log_info "已认领 Issue #${num}（写入 riper-claimed 标签 + 审计评论）。"
       ;;
     release)
       check_permission claim-write
       if [[ "${claimed}" -eq 0 ]]; then
+        _ILOOP_EVT_VERIFICATION=confirmed
+        _ILOOP_EVT_OBSERVED=unclaimed
+        _iloop_evt_mark success unknown unchanged none
         log_info "Issue #${num} 未被认领，无需释放（幂等）。"
         return 0
       fi
       raw_label_remove "${num}" "riper-claimed"
-      cmd_issue_comment "${num}" "$(claim_audit_body release "${num}")"
+      claim_audit_write release "$num" "$remove_failed"
       log_info "已释放 Issue #${num} 的认领（移除 riper-claimed 标签 + 释放评论）。"
       ;;
     *)
@@ -1917,6 +1979,7 @@ cmd_issue_close() {
 
   # 权限硬校验：Developer 禁止关闭 Issue
   check_permission close
+  _iloop_evt_mark failed unknown write-failed unknown
 
   # 平台检测失败时必须显式报错退出（命令替换的失败会被 case 吞掉）
   local __plat
@@ -1935,6 +1998,7 @@ cmd_issue_close() {
       tea_cmd issues close "${num}" 2>/dev/null || tea_cmd issue close "${num}"
       ;;
   esac
+  _iloop_evt_mark success unknown returned remote-write
 }
 
 # ---------------------------------------------------------------------------
@@ -3159,6 +3223,12 @@ main() {
           [[ $# -eq 1 || ( $# -eq 2 && "$2" == "--strict" ) ]] || usage
           cmd_issue_get "$@"
           ;;
+        summary)
+          [[ $# == 3 || ( $# == 4 && "$4" == --recover ) ]] || usage
+          _iloop_evt_v2 issue.summary "$1" "$2"
+          source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/summary.sh"
+          cmd_issue_summary "$@"
+          ;;
         comment)
           [[ $# -eq 2 ]] || usage
           _iloop_evt_arm "issue.comment" "$1"
@@ -3174,12 +3244,12 @@ main() {
           ;;
         priority)
           [[ $# -eq 2 ]] || usage
-          _iloop_evt_arm "issue.priority" "$1"
+          _iloop_evt_arm "issue.priority" "$1" "$2"
           cmd_issue_priority "$1" "$2"
           ;;
         status)
           [[ $# -eq 2 ]] || usage
-          _iloop_evt_arm "issue.status" "$1"
+          _iloop_evt_arm "issue.status" "$1" "$2"
           cmd_issue_status "$1" "$2"
           ;;
         retry)
@@ -3188,6 +3258,7 @@ main() {
             incr|get|reset) ;;
             *) usage ;;
           esac
+          _iloop_evt_v2 "issue.retry.$2" "$1"
           cmd_issue_retry "$1" "$2"
           ;;
         claim)
@@ -3196,6 +3267,7 @@ main() {
             claim|release|get) ;;
             *) usage ;;
           esac
+          _iloop_evt_v2 "issue.claim.$2" "$1"
           cmd_issue_claim "$1" "$2"
           ;;
         create)
@@ -3204,6 +3276,7 @@ main() {
           ;;
         close)
           [[ $# -eq 1 ]] || usage
+          _iloop_evt_v2 issue.close "$1"
           cmd_issue_close "$1"
           ;;
         reopen)
