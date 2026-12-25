@@ -1194,8 +1194,15 @@ raw_label_add() {
       ;;
     glab)
       require_cli glab
-      glab issue update "${num}" --label "${label}" >/dev/null 2>/dev/null \
-        || glab issue label "${num}" "${label}" >/dev/null 2>/dev/null || add_rc=$? # 新旧版本 glab 兼容
+      local err=""
+      err="$(glab issue update "$num" --label "$label" 2>&1 >/dev/null)" || add_rc=$?
+      # 普通设置仅在参数解析已拒绝写入时兼容旧命令。超时等未知结果不能重放。
+      if [[ "$add_rc" != 0 ]] && { [[ "${3:-}" != verified-set ]] ||
+          [[ "$err" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --label($|[[:space:]]) ]] ||
+          [[ "$err" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ command\ \"update\"\ for\ \"glab\ issue\"($|[[:space:]]) ]]; }; then
+        add_rc=0
+        glab issue label "$num" "$label" >/dev/null 2>/dev/null || add_rc=$?
+      fi
       ;;
     tea)
       require_cli tea
@@ -1223,7 +1230,7 @@ raw_label_remove() {
     gh)
       require_cli gh
       gh issue edit "${num}" --remove-label "${label}" >/dev/null 2>/dev/null \
-        || log_debug "标签 '${label}' 已不存在或已移除。"
+        || log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"
       ;;
     glab)
       require_cli glab
@@ -1231,13 +1238,13 @@ raw_label_remove() {
       # glab 1.118 输出键为小写 labels:（大写匹配恒为空），且 --label 为增量语义，
       # 「取现有标签剔除后整体覆盖」并不成立
       glab issue update "${num}" --unlabel "${label}" >/dev/null 2>/dev/null \
-        || log_debug "标签 '${label}' 已不存在或已移除。"
+        || log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"
       ;;
     tea)
       require_cli tea
       # tea 0.15.1 移除标签走 issues edit --remove-labels（issues 视图无 --unlabel flag）
       tea_cmd issues edit "${num}" --remove-labels "${label}" >/dev/null 2>/dev/null \
-        || log_debug "标签 '${label}' 已不存在或已移除。"
+        || log_debug "移除标签 '${label}' 返回非零，实际状态未确认。"
       ;;
   esac
 }
@@ -1652,6 +1659,31 @@ cmd_issue_label() {
   fi
 }
 
+# 只有普通 priority/status 经过这两道核验。清理和添加之间没有事务保证，
+# 即使 CLI 返回 0，其他会话也可能已改写标签，所以必须重新确认最终集合。
+set_issue_family() {
+  local num="$1" target="$2" family="$3" final add_rc=0 reason
+  raw_label_remove_family_ci "$num" "$target" "$family" || return 1
+  _iloop_evt_mark "" "" family-cleaned ""
+  raw_label_add "$num" "$target" verified-set || add_rc=$?
+  if [[ "$add_rc" != 0 ]]; then
+    log_error "同族清理已核验，添加调用失败，写入结果未知。请严格回读标签和认领后再决定，勿直接重试。"
+    _iloop_evt_mark partial unknown add-failed label-cleanup-only
+    return "$add_rc"
+  fi
+  if ! final="$(read_issue_family "$num" "$family")"; then
+    reason="写后回读失败，最终标签未知"
+  elif [[ "$final" != "$target" ]]; then
+    reason="写后回读不符，同族标签未满足唯一规范目标 $target"
+  else
+    _iloop_evt_mark success unknown completed remote-write
+    return 0
+  fi
+  log_error "添加前清理已核验，添加返回 0，但${reason}。已停止，请严格回读标签和认领，勿直接重试或回滚。"
+  _iloop_evt_mark partial unknown write-failed unknown
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # 优先级设置（艾森豪威尔矩阵 p0~p3）：排他——先移除同族其他标签再写入
 # ---------------------------------------------------------------------------
@@ -1665,19 +1697,7 @@ cmd_issue_priority() {
   require_issue_target "${num}" || return 1
   if [[ "${priority}" == none ]]; then clear_issue_family "${num}" priority; return; fi
 
-  # 排他性保证：同族其他优先级标签一律移除（大小写不敏感，含 P0 之类变体）
-  if ! raw_label_remove_family_ci "${num}" "${priority}" "$PRIORITY_LABELS"; then
-    return 1
-  fi
-  _iloop_evt_mark "" "" "family-cleaned" ""
-  local add_rc=0
-  raw_label_add "${num}" "${priority}" || add_rc=$?
-  if [[ "${add_rc}" -ne 0 ]]; then
-    # 清理已完成、目标标签未确认写入：只声明子步骤完成，不伪称无副作用。
-    _iloop_evt_mark "partial" "unknown" "add-failed" "label-cleanup-only"
-    return "${add_rc}"
-  fi
-  _iloop_evt_mark "success" "unknown" "completed" "remote-write"
+  set_issue_family "$num" "$priority" "$PRIORITY_LABELS" || return $?
   log_info "优先级已设为 ${priority}（艾森豪威尔矩阵，同族标签已排他清理）。"
 }
 
@@ -1697,19 +1717,7 @@ cmd_issue_status() {
   check_permission status "${status}"
   require_issue_target "${num}" || return 1
 
-  # 排他性保证：同族其他状态标签一律移除（大小写不敏感，含大写变体）
-  if ! raw_label_remove_family_ci "${num}" "${status}" "$STATUS_LABELS"; then
-    return 1
-  fi
-  _iloop_evt_mark "" "" "family-cleaned" ""
-  local add_rc=0
-  raw_label_add "${num}" "${status}" || add_rc=$?
-  if [[ "${add_rc}" -ne 0 ]]; then
-    # 清理已完成、目标标签未确认写入：只声明子步骤完成，不伪称无副作用。
-    _iloop_evt_mark "partial" "unknown" "add-failed" "label-cleanup-only"
-    return "${add_rc}"
-  fi
-  _iloop_evt_mark "success" "unknown" "completed" "remote-write"
+  set_issue_family "$num" "$status" "$STATUS_LABELS" || return $?
   log_info "状态已切换为 ${status}（同族状态标签已排他清理）。"
 }
 
