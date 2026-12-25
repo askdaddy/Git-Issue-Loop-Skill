@@ -6,6 +6,8 @@ than `main`.
 
 ## [Unreleased]
 
+## [0.6.24] - 2026-12-25
+
 ### Added
 
 - [Chrome profile guidance](references/browser-profile.md) for iloop (#107).

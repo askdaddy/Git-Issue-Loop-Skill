@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-当前稳定版：[v0.6.23](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.23)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前稳定版：[v0.6.24](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.24)。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 `iloop` 是一个面向 Agent 的 Issue 驱动 RIPER 研发闭环 Skill：
 **目标登记（Goal）→ 研究（Research）→ 创新（Innovation）→ 计划（Plan）→ 执行（Execute）→ 审查（Review）**。
@@ -46,7 +46,7 @@ Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `g
 - T0 硬边界：Planner 与 Reviewer 禁改业务代码；提交前 `guard <role>` 会用 `git status` 比对角色可写区域，越界即 `exit 1`。
 - `scripts/git-ops.sh` 根据 `git remote` 自动识别平台、调用官方 CLI、按角色硬性校验 Issue 操作权限，且拒绝改走 REST API 或代填凭据。
 - 面向并行会话的按 Issue 工作区隔离：只有分支不等于隔离——共用一个克隆的会话共享同一个 HEAD 与 index 锁。因此 `workspace start <N>` 会在**仓库外** `../.iloop-worktrees/<repo>/<N>` 建一个真正的 `git worktree`，挂上 `riper/<N>` 分支，基分支恒为 `origin/<默认分支>` 而**不是本地分支**，所以不会继承别的会话尚未推送的提交。`workspace status` 只读报告你在哪个工作树、哪条分支、归属哪个 Issue；`workspace finish <N>` 仅在工作区干净且已合并进上游时才清理，否则拒绝而不是丢弃任何一方；`guard <role> <N>` 会额外校验当前分支是否就是 `riper/<N>`。
-- [Chrome 调试 Profile](references/browser-profile.md)（尚未发布）。宿主支持时，按 Agent 工具跨项目、跨会话复用专属 Profile。需要干净起点或并发冲突时按需隔离，宿主无法确认的状态须说明。该规范不改全局配置。
+- [Chrome 调试 Profile](references/browser-profile.md)（自 v0.6.24 起）。宿主支持时，按 Agent 工具跨项目、跨会话复用专属 Profile。需要干净起点或并发冲突时按需隔离，宿主无法确认的状态须说明。该规范不改全局配置。
 - 离线纠错反馈：全局队列放在 Skill 安装目录之外，跨会话保留问题；闭环终点或 buffer 挂起/退出时，待上报队列非空才询问，逐条授权后上报。角色操作被拒绝、工作区越界或证据缺失时，仍先纠偏并使用既有有限字段草稿。
 - 可选的结构化运行输出：`issue priority`、`issue status`、`issue comment`、`guard` 可在调用者预先打开的 fd3 上输出一条 NDJSON 事件（`ILOOP_EVENTS_FD=3`）；并提供区分「脚本观察事实 / Agent 声明 / 未验证」的阶段摘要模板（`templates/run-summary.md`）。默认关闭：不写本地事件日志、不联网，不改变 stdout、stderr 与退出码。契约见[运行时输出](references/runtime-output.md)。
 - QA 通过核验后的 PR 交付，合并与发布另需授权；PR base 默认仓库默认分支，可用 `--base <branch>` 指定非默认集成分支。仅本地交付时 Issue 保持 open。

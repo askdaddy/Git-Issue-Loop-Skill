@@ -2,7 +2,7 @@
 
 [简体中文](README_CN.md)
 
-Current stable release: [v0.6.23](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.23). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Current stable release: [v0.6.24](https://github.com/askdaddy/Git-Issue-Loop-Skill/releases/tag/v0.6.24). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 `iloop` is an Agent Skill for running an issue-driven RIPER engineering loop:
 **Goal registration → Research → Innovation → Plan → Execute → Review**. A plain
@@ -114,7 +114,7 @@ and follow the usual Issue, plan and review process.
   once the work is clean and already merged upstream, and refuses rather than
   discards work otherwise; `guard <role> <N>` additionally verifies that the
   current branch really is `riper/<N>`.
-- [Chrome debugging profiles](references/browser-profile.md) (unreleased).
+- [Chrome debugging profiles](references/browser-profile.md) (since v0.6.24).
   When the host supports it, iloop prefers the same dedicated profile for
   each agent tool across projects and sessions. Use an isolated environment
   for a clean start or conflicting sessions. Report any state the host cannot
