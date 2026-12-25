@@ -10,6 +10,7 @@
 | 独立盘点与修复预览 | [盘点指南与证据样例](../references/docs-audit.md) · `/iloop docs audit docs/` 只读，`/iloop docs align D1` 仅预览 |
 | 项目文档对齐与迭代收尾 | [Well-Docs 维护方法](../references/well-docs.md)、[核心规则](../SKILL.md#01-及时对齐项目文档)、[阶段模板](../templates/) |
 | RIPER、角色权限与恢复 | [SKILL.md](../SKILL.md)、[角色文件](../roles/) |
+| Chrome 调试的环境选择与 QA 证据（尚未发布） | [按宿主复用 Profile、按需隔离与能力限制](../references/browser-profile.md) |
 | 安装、备份、更新与回滚 | [INSTALL.md](../INSTALL.md)、[skill-manifest.json](../skill-manifest.json) |
 | CLI 安装、授权与标签初始化 | [CLI 指南](../references/cli-setup.md) |
 | 平台路由、标签、Issue 与 guard 的实际行为 | [git-ops.sh](../scripts/git-ops.sh) |
