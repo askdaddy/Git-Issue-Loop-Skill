@@ -204,7 +204,13 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 ### 标签写入的目标检查与显式修复
 
-`issue priority` / `issue status`（含 none）、`issue retry incr|reset` 在标签写入前经官方 CLI 正向确认数字目标是 Issue；PR 明确拒绝，类型、编号或输出格式无法确认也拒绝。gh/glab 使用原生 JSON/jq；tea 使用 index/kind/url 的 TSV，旧 CLI 不支持可靠字段时停止，不以“查不到 PR”当 Issue。GitLab 的同号 Issue/MR 不混同。本检查尚未覆盖其他 issue 子命令，不能据此声称所有操作有类型保护。
+`issue priority` / `issue status`（含 none）、`issue retry incr|reset` 在标签写入前经官方 CLI 正向确认数字目标是 Issue。PR 明确拒绝，类型、编号或输出格式无法确认也拒绝。gh/glab 使用原生 JSON/jq，tea 检查详情 JSON 的 index 和 url。旧 CLI 不支持可靠字段时停止。GitLab 的同号 Issue/MR 不混同。本检查尚未覆盖其他 issue 子命令。
+
+**普通设置**（v0.6.24 之后包含 #112 的版本）按完整名称识别同族，忽略大小写判断归属。清理后只允许本族为空或仅有规范目标。补删大小写变体后重新核验。添加后必须读到唯一、拼写规范的目标才报告成功。最后一次快照无法保证之后没有其他会话写入。
+
+**异常恢复**　任何核验失败都停止分发。即使添加返回 0，最终回读失败也可能已经写入。执行 `./scripts/git-ops.sh --role <当前角色> issue get <N> --strict`，核对标签、最新认领评论和阶段产物，再按权限决定。无法确认时保持暂停，不盲重放、不回滚他人的改动。见[事件判定](references/runtime-output.md#label-results)。
+
+**显式清空**
 
 - `--role planner issue priority N none`：显式清空所有大小写优先级变体。
 - `--role <角色> issue status N none`：只可清当前角色有权设置的实际状态；若混有任一无权状态，删除前整体拒绝。无角色或未知角色不能清空；环境变量角色沿用现有解析规则。

@@ -176,4 +176,8 @@ docs/issues/<N>/         新阶段文档仅在远程 Issue 平台不可用时降
 
 `issue priority`、`issue status` 与 `issue retry incr/reset` 写标签前，由官方 CLI 正向确认目标是 Issue；PR、元数据无法确认或旧 CLI 不支持可靠格式时停止，禁止静默放行。其他 Issue 命令尚未统一类型检查。
 
-有明确理由的修复可用 `--role planner issue priority N none` 或 `--role <角色> issue status N none`。状态清空仅限该角色有权设置的实际状态；混有无权状态时整体拒绝。操作保留无关标签，删除后回读确认；无角色、读取/删除失败或族标签残留均不能报告成功。不清 retry/claim、不绕过接入和终态保护，不提供历史 PR 标签修复例外；多次请求之间没有事务保证。
+在 v0.6.24 之后包含 #112 的版本中，普通优先级和阶段设置先确认同族没有冲突，再添加目标。写后回读确认同族只剩规范目标才报告成功。
+
+例如，添加返回 0 但写后读取失败，先停止分发。把角色和编号换成当前值，执行 `./scripts/git-ops.sh --role planner issue get N --strict`，核对实际标签与最新认领评论后再决定。失败时可能已写入，勿自动重试或回滚。详见[事件判定](references/runtime-output.md#label-results)。
+
+有明确理由的修复可用 `--role planner issue priority N none` 或 `--role <角色> issue status N none`。状态清空仅限该角色有权设置的实际状态，混有无权状态时整体拒绝。操作保留无关标签，删除后回读确认。无角色、读取或删除失败、族标签残留均不能报告成功。不清 retry/claim，不绕过接入和终态保护，不提供历史 PR 标签修复例外。多次请求之间没有事务保证。
