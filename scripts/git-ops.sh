@@ -1816,37 +1816,27 @@ cmd_issue_retry() {
 }
 
 # ---------------------------------------------------------------------------
-# 组织认领/释放审计评论载体：动作 + git 用户 + UTC 时间戳 + worktree 路径 + 分支 + 主机名。
-# 供人工审计与陈旧认领判定。任一字段不可得时占位降级（不报错）——审计信息尽力而为，
-# 缺失不阻断认领。命令替换一律 `|| true`：set -e 下 git config/hostname 失败会误杀赋值。
-# 用法：claim_audit_body <claim|release> <num>
+# Only public coordination facts belong in the request sent to the CLI.
+# The platform supplies its own author. Never consult Git identity or hostname.
 claim_audit_body() {
-  local action="$1" num="$2"
-  local user email ts wt br host verb
-  user="$(git config user.name 2>/dev/null || true)";  [[ -n "${user}"  ]] || user="(未知)"
-  email="$(git config user.email 2>/dev/null || true)"; [[ -n "${email}" ]] || email="(未知)"
-  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"; [[ -n "${ts}" ]] || ts="(未知)"
-  wt="$(git rev-parse --show-toplevel 2>/dev/null || true)"; [[ -n "${wt}" ]] || wt="$(pwd -P)"
-  br="$(current_branch 2>/dev/null || true)"; [[ -n "${br}" ]] || br="(非分支/detached)"
-  host="$(hostname 2>/dev/null || true)"; [[ -n "${host}" ]] || host="(未知)"
-  if [[ "${action}" == "claim" ]]; then verb="认领"; else verb="释放"; fi
-  printf '%s\n' \
-    "RIPER ${verb}：Issue #${num}" \
-    "" \
-    "- 动作：${action}" \
-    "- 会话标识：${user} <${email}> @ ${host}" \
-    "- 时间戳（UTC）：${ts}" \
-    "- worktree 路径：${wt}" \
-    "- 分支：${br}" \
-    "" \
-    "> 由 issue claim 自动组织。认领是跨会话尽力而为的信号、非硬锁；同机硬闸为 workspace start 的 riper/<N> 分支快失败。"
+  local action="$1" num="$2" verb ts branch=unknown root ref
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || return 2
+  case "$action" in claim) verb=认领 ;; release) verb=释放 ;; *) return 2 ;; esac
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || ts=unknown
+  [[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || ts=unknown
+  if root="$(git rev-parse --show-toplevel 2>/dev/null)" && [[ -d "$root" ]] &&
+     ref="$(git symbolic-ref -q HEAD 2>/dev/null)" && [[ "$ref" == "refs/heads/riper/$num" ]]; then
+    branch="riper/$num"
+  fi
+  printf '%s\n' "RIPER ${verb}：Issue #$num" "" \
+    "- 动作：$action" "- 时间戳（UTC）：$ts" "- 分支：$branch"
 }
 
 # ---------------------------------------------------------------------------
 # 认领互斥：把「某 Issue 已被某会话认领」落到非排他的 riper-claimed 标签 + 审计评论。
 # 用法：cmd_issue_claim <num> <claim|release|get>
 #   get     —— 输出 claimed / unclaimed（廉价可靠读取，供自动挑选跳过判定；不限角色）。
-#   claim   —— 已认领则回显既有认领并 exit 1（拒绝抢占，C7）；否则写标签 + 审计评论。
+#   claim   —— 已认领则安全提示并 exit 1（拒绝抢占，C7）；否则写标签 + 审计评论。
 #   release —— 移除标签 + 释放评论；未认领时幂等只报告。
 # 跨族安全：仅触碰 CLAIM_LABELS，绝不影响 p0~p3 / riper-* 状态 / riper-retry-*。
 # 尽力而为：读后写非原子，真·同时竞态可能双双通过检查；同机硬闸是 workspace 分支快失败。
@@ -1858,7 +1848,14 @@ claim_audit_write() {
   else
     _iloop_evt_mark failed unknown audit-failed unknown
   fi
-  cmd_issue_comment "$2" "$(claim_audit_body "$1" "$2")"
+  local body rc=0
+  body="$(claim_audit_body "$1" "$2")" || return 1
+  # Providers can echo the request, URL or credentials on either stream.
+  (cmd_issue_comment "$2" "$body") >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    log_error "Issue #$2 审计评论回执未确认（退出码 ${rc}）。请用 issue get $2 --strict 核对标签与评论，勿直接重发。"
+    return "$rc"
+  fi
   if [[ "$3" == 0 ]]; then
     _iloop_evt_mark success unknown audited remote-write
   else
@@ -1869,9 +1866,10 @@ claim_audit_write() {
 cmd_issue_claim() {
   local num="$1" action="$2"
 
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || { log_error "认领仅接受正整数 Issue 编号。"; return 1; }
   # 读当前是否已认领（大小写不敏感命中 riper-claimed）
   local claimed=0 lab lab_lc current
-  if ! current="$(raw_issue_labels "${num}")"; then
+  if ! current="$(raw_issue_labels "${num}" 2>/dev/null)"; then
     log_error "无法读取 Issue #${num} 的实际标签，不能确定认领状态。"
     return 1
   fi
@@ -1896,12 +1894,17 @@ cmd_issue_claim() {
         _iloop_evt_mark denied unknown already-claimed none
         # C7：不抢占。回显既有认领信号，处置权交回人工/用户。
         log_error "Issue #${num} 已被认领（存在 riper-claimed 标签）——本脚本不会抢占。"
-        log_error "请查看该 Issue 最近的认领评论确认持有者（会话/时间/worktree/分支）："
-        log_error "  ./scripts/git-ops.sh issue get ${num}"
+        log_error "请核对本票的认领与释放记录，勿转抄历史身份信息。"
+        log_error "  ./scripts/git-ops.sh issue get ${num} --strict"
         log_error "陈旧认领的处置权属于用户；确认无主后再由人工执行 release。"
         exit 1
       fi
-      raw_label_add "${num}" "riper-claimed"
+      local add_rc=0
+      raw_label_add "$num" riper-claimed verified-set >/dev/null 2>&1 || add_rc=$?
+      if [[ "$add_rc" != 0 ]]; then
+        log_error "Issue #$num 认领标签调用失败（退出码 ${add_rc}），未发审计评论。请先严格回读，勿盲重试。"
+        return "$add_rc"
+      fi
       claim_audit_write claim "$num" 0
       log_info "已认领 Issue #${num}（写入 riper-claimed 标签 + 审计评论）。"
       ;;
@@ -1914,7 +1917,7 @@ cmd_issue_claim() {
         log_info "Issue #${num} 未被认领，无需释放（幂等）。"
         return 0
       fi
-      raw_label_remove "${num}" "riper-claimed"
+      raw_label_remove "$num" riper-claimed >/dev/null 2>&1
       claim_audit_write release "$num" "$remove_failed"
       log_info "已释放 Issue #${num} 的认领（移除 riper-claimed 标签 + 释放评论）。"
       ;;
