@@ -141,6 +141,27 @@ and follow the usual Issue, plan and review process.
   a literal number goes stale the moment `test/` changes, and two parallel
   branches adding one suite each would merge silently into a wrong count (#86).
 
+## Trace one task
+
+On a clean `riper/42` worktree, run this read-only example in Bash. Use absolute Skill paths from other projects. The host starts once per task. For separate shells, bind the returned handle once in the host’s command prefix. For a workflow script, `bash scripts/run.sh start 42 -- bash workflow.sh` passes the context to all children. Keep that binding across roles. Give parallel tasks separate starts.
+
+```bash
+ctx=$(bash scripts/run.sh start 42)
+task() { bash scripts/run.sh --context "$ctx" "$@"; }
+(
+  export ILOOP_EVENTS_FD=3
+  task --role developer guard developer 42
+  task --role developer guard developer 42
+) 3> >(bash scripts/run.sh events >&2)
+task render 1 '# Pause'
+ctx=$(bash scripts/run.sh resume 42 "$ctx")
+task render 1 '# Resume'
+```
+
+Only the subshell opens fd 3 and sets the switch. Expect two v2 events with one run ID, distinct event IDs and a matching pause marker. Leaving the subshell disables capture. Resume starts a new run with a predecessor. In actual use first check the paused task, claim and Issue with `issue get 42 --strict`. Pass `unknown` if the predecessor lacks evidence. Direct unbound `git-ops.sh` remains v1 with independent IDs by default.
+
+Send authorized summaries with `task --role developer issue summary 42 2 "$body"`. Supply the title and text without a marker. If unsure of delivery, use the same arguments with `--recover` for read-only reconciliation. Stop on incomplete reads or conflicts. See the [event and summary contract](references/runtime-output.md) for platform limits and offline checks.
+
 ## Third-party Issue intake
 
 Both `/iloop <N>` and the confirmed target from bare `/iloop` check whether the
@@ -308,6 +329,8 @@ skill-manifest.json      Machine-readable installation contract
 scripts/git-ops.sh       Platform routing, Issue operations, and safeguards
 scripts/check-update.sh  Compares the installed Skill against the highest stable tag
 scripts/feedback.sh      Offline drafts and the global correction-only feedback queue
+scripts/run.sh           Task binding, local summary rendering and event replay
+scripts/summary.sh       Comment reconciliation for authorized summaries
 scripts/runtime-events.sh Opt-in NDJSON runtime events written to fd 3
 scripts/integration.sh   Push, PR, Release, and cleanup operations loaded by git-ops.sh
 roles/                   Planner, Developer, and Reviewer role instructions

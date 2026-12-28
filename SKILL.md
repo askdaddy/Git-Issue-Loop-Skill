@@ -64,6 +64,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 1. **退出判定（最高优先）**：命中显性退出（`/iloop exit`、`/iloop stop`、`退出 iloop`、`结束 iloop`、`exit iloop`，或语义明确的"不跑闭环了 / 退出闭环"）→ 执行下方退出协议；正在执行的单步命令可以收尾，但不再进入下一步或新阶段。未命中则继续。
 2. **恢复判定**：独立的 `/iloop docs` 请求按只读问题处理，答后保留原挂起点，不把范围、编号或示例当成回答或授权。若后续答复指向不明，先区分原挂起点与盘点建议。处理其他输入时，若上一轮以提问、等待确认或阻塞报告结束，本条消息**优先视为对挂起点的回答**。回到同一 Issue、同一阶段、同一角色、同一执行范围，从中断的那一步继续；不得把它当成新的独立请求。已通过且环境未变的 doctor / `check-update` / `labels init` / 启动分发不重复；若挂起点本身就是等待环境、授权或升级决定，则恢复动作就是重跑对应检查或继续该询问。
+   - 保留暂停节点和本任务的上下文。核对通过再按 §3.9 换号。角色切换沿用本轮。
    - 恢复前做一次廉价核对：有 Issue 时执行 `issue get <N> --strict`。远端阶段、认领或终态已变化（他人推进、被关闭或抢占）时不盲目续跑，先报告差异，再按 §3.0.1 重新分发。
    - 角色文件已不在上下文（长会话或压缩后）时，先重读对应 `roles/*.md`（进入 [I]/[P]/[E]/[R]审查 时连同 `references/lazy-ladder.md`）；阶段未变不重复写状态标签。
 3. **内容归类**：一条消息可同时含多类内容——先提取对挂起项的答复并执行，再回答其余只读部分，最后回到挂起点。
@@ -321,6 +322,8 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 第 0 层先分类。进入 Issue 闭环时，在 doctor / `labels init` 通过后、加载任何角色之前执行第 1 层。本层是协议查表，不是第四个 Persona：路由判断不读业务代码、不写 spec、不为了「看看该不该调研」而预加载 PM。判定需要第三方接入时，先完成接入路由分发，再进入 PM 前置查证，完成后返回普通分发。
 
+**绑定本轮**　目标确认后、第一条业务动作之前，按 §3.9 为该任务执行一次 `bash scripts/run.sh start N`。新建 Issue 取得编号后立即绑定。只读外部贡献尚无工单时用 `unknown`，确定工单后重新绑定。暂停恢复使用 `resume`。宿主把结果绑定到当前任务的调用入口，后文各处 `git-ops.sh` 示例都经该入口透传，分发和角色权限不变。
+
 **状态先后（用于「更早」比较）**：
 
 `(无 riper-* ) < riper-research < riper-innovation < riper-plan < riper-execute < riper-review < riper-verified`
@@ -538,7 +541,12 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 
 ## 3.9 运行时输出与阶段摘要（可选观测）
 
-默认关闭。开启后脚本只把结构化事件写入**调用者预先打开的 fd3**（`exec 3>…` + `ILOOP_EVENTS_FD=3`），不写日志文件、不联网；首版覆盖 `issue priority` / `issue status` / `issue comment` / `guard`。字段枚举、`run_id` 跨进程传递、失败隔离与脱敏边界见 [运行时输出契约](references/runtime-output.md)。
+标准入口 `scripts/run.sh` 与 `git-ops.sh` 同目录。脚本路径以 Skill 根为准，工作目录保持目标项目。宿主必须为每轮独立保存上下文和下一节点序号。
+
+1. 启动一次，保存 `ctx=$(bash scripts/run.sh start N)` 返回的完整句柄。为本任务绑定参数前缀 `bash scripts/run.sh --context "$ctx"`，后续每次新 shell 都由宿主自动带上该前缀再追加 `--role ROLE …`，不可要求操作者逐条填号。单个工作流脚本也可由 `bash scripts/run.sh start N -- bash workflow.sh` 启动，子进程自动继承 `ILOOP_CONTEXT`。角色交接保留绑定和节点序号。切换仓库、工单、并行任务均新建独立绑定，不共享全局变量或文件。
+2. 暂停沿用本轮。恢复须先严格核对挂起记录、认领、远端和范围。再绑定 `bash scripts/run.sh resume N "$prior"` 的输出，节点从 1 开始。只在同一仓库、工单和任务有一致证据时引用原句柄。缺失或冲突传 `unknown`，不能按同票最近评论猜测。传递能力缺失要报告缺口。
+3. 采集默认关闭。开启需每次由宿主打开 fd 3 并设 `ILOOP_EVENTS_FD=3`。标准入口用 v2，直接调用且未绑定仍用 v1。字段及复测见[运行时输出契约](references/runtime-output.md)。
+4. 对话用绑定入口 `render NODE BODY`。写回用同一入口 `--role ROLE issue summary N NODE BODY`，只传无标记的标题和正文。复用同键同文的唯一评论。回执不明只加 `--recover` 回读，遇冲突、范围不全、未知编号或缺少评论 ID 暂停，禁止换节点重发或绕过检查。普通业务评论继续用 `issue comment`。
 
 Agent 在启动/分发、阶段交接、暂停、恢复、结束时按 [阶段摘要模板](templates/run-summary.md) 说明当前阶段与角色、进入依据、已完成/未完成、下一步与等待原因，区分 `[script-observed]`、`[agent-declared]` 与 `[unverified]`，并关联 `run_id`。已有业务 Issue 仅在关键节点按合理批次写回评论；无 Issue、只读候选、help 或未确认目标不写评论；不复制 spec/design/plan 全文，不建本地双写或事件日志。
 

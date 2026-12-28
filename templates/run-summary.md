@@ -1,8 +1,7 @@
+<!-- iloop-summary run_id=<r-32hex|unknown> node=<1..n> -->
 # 阶段摘要（Run Summary）
 
-> 协议见 `references/runtime-output.md`。阈值：只在启动/分发、阶段交接、暂停、恢复、结束五类节点使用；已有业务 Issue 时按关键节点/合理批次写回评论，无 Issue、只读候选、help 或未确认目标不写。
-
-<!-- iloop-summary run_id=<r-32hex|unknown> node=<1..n> -->
+> 渲染或发布时只传标题和正文，首行由入口生成。协议见 `references/runtime-output.md`。阈值：只在启动/分发、阶段交接、暂停、恢复、结束五类节点使用；已有业务 Issue 时按关键节点/合理批次写回评论，无 Issue、只读候选、help 或未确认目标不写。
 
 - **节点**: `boot-dispatch` | `stage-handoff` | `pause` | `resume` | `close`
 - **当前阶段 / 角色**: <RIPER 阶段> / <PM | 开发 | QA>

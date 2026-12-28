@@ -52,6 +52,27 @@ Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `g
 - QA 通过核验后的 PR 交付，合并与发布另需授权；PR base 默认仓库默认分支，可用 `--base <branch>` 指定非默认集成分支。仅本地交付时 Issue 保持 open。
 - `test/` 下 shell 不变量测试，覆盖 stub CLI 行为与契约检查；第三方接入场景走查属于协议审阅，不等同于独立 Agent 端到端测试。此处不写具体数量：数字会在 `test/` 变化时立刻过期，且两个并行分支各加一组时会静默合并成错误数量（#86）。
 
+## 复核一次运行
+
+在干净的 `riper/42` 工作区用 Bash 跑下面的只读示例。在其他项目请用 Skill 绝对路径。每个任务由宿主启动一次，独立 shell 由宿主统一绑定命令前缀。使用脚本编排时可用 `bash scripts/run.sh start 42 -- bash workflow.sh` 让全部子进程自动继承。角色交接保留绑定，并行任务各自启动。
+
+```bash
+ctx=$(bash scripts/run.sh start 42)
+task() { bash scripts/run.sh --context "$ctx" "$@"; }
+(
+  export ILOOP_EVENTS_FD=3
+  task --role developer guard developer 42
+  task --role developer guard developer 42
+) 3> >(bash scripts/run.sh events >&2)
+task render 1 '# Pause'
+ctx=$(bash scripts/run.sh resume 42 "$ctx")
+task render 1 '# Resume'
+```
+
+仅子 shell 打开 fd 3 和开关。应看到两条 v2 事件，共用一个运行编号，事件编号不同，暂停摘要与事件同号。退出子 shell 即停止采集。恢复后换号并引用前序。实际恢复先以 `issue get 42 --strict` 核对挂起目标和认领，前序无证据时传 `unknown`。直接调用未绑定的 `git-ops.sh` 仍为 v1，默认各自生成编号。
+
+获准后用 `task --role developer issue summary 42 2 "$body"` 发布摘要，只传标题和正文。回执不明时用相同参数加 `--recover` 只读核对，冲突或读取不全时停止。平台限制与离线复测见[事件与摘要契约](references/runtime-output.md)。
+
 ## 第三方 Issue 接入
 
 `/iloop <N>` 和裸 `/iloop` 经确认的目标都会先判断是否需要接入。外部或来源未知、尚无有效接入记录的 Issue 交给 Planner，先查证，再修标签：
@@ -148,6 +169,8 @@ skill-manifest.json      机器可读的安装契约
 scripts/git-ops.sh       平台路由、Issue 操作与安全约束
 scripts/check-update.sh  对照远端最高稳定 tag 检查已安装 Skill 是否有更新
 scripts/feedback.sh      离线反馈草稿与全局纠错反馈队列
+scripts/run.sh            任务绑定、摘要渲染与事件去重
+scripts/summary.sh        获授权的阶段摘要写回与核对
 scripts/runtime-events.sh 可选的 fd3 NDJSON 运行事件输出
 scripts/integration.sh   由 git-ops.sh 加载的推送、PR、Release 与清理操作
 roles/                   Planner、Developer、Reviewer 的角色说明
