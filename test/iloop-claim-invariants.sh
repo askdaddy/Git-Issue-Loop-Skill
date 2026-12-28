@@ -4,7 +4,7 @@
 #   - labels init / doctor manage 15 built-in labels incl. riper-claimed, and
 #     doctor fails closed when riper-claimed is missing;
 #   - `issue claim <N> get|claim|release` reads/writes the non-exclusive label,
-#     posts an audit comment carrying the four payload fields, refuses to
+#     posts an anonymous audit comment, refuses to
 #     preempt an existing claim, and releases idempotently;
 #   - `issue list` never leaks riper-claimed into the status column;
 #   - `issue label add riper-claimed` is blocked (must use the claim subcommand);
@@ -107,14 +107,16 @@ echo "=== (3) claim get reflects claim state ==="
 run issue claim 99 get
 [[ "$(last)" == "unclaimed" ]] && pass "claim get -> unclaimed (fresh issue)" || fail "claim get got '$(last)', want unclaimed"
 
-echo "=== (4) claim writes label + audit comment with the four payload fields ==="
+echo "=== (4) claim writes label + anonymous audit comment ==="
 run --role developer issue claim 99 claim
 [[ "$RC" -eq 0 ]] && pass "claim exits 0" || fail "claim rc=$RC; out=$OUT"
 has_label 99 riper-claimed && pass "riper-claimed label written" || fail "riper-claimed label absent"
 grep -q 'RIPER 认领' "$COMMENT_LOG" && pass "audit comment posted" || fail "no audit comment"
-grep -q 'smoke-user' "$COMMENT_LOG" && pass "audit comment carries git user" || fail "audit comment missing git user"
+if grep -Eq 'smoke-user|smoke@example.com' "$COMMENT_LOG"; then fail "Git identity in audit"; else pass "no Git identity"; fi
+grep -Eq '认领号：c-[0-9a-f]{32}$' "$COMMENT_LOG" && pass "anonymous round" || fail "round missing"
 grep -q '时间戳' "$COMMENT_LOG" && pass "audit comment carries timestamp field" || fail "audit comment missing timestamp field"
-grep -q 'worktree 路径' "$COMMENT_LOG" && pass "audit comment carries worktree path field" || fail "audit comment missing worktree field"
+if grep -Fq "$WORK" "$COMMENT_LOG"; then fail "local path in audit"; else pass "no local path"; fi
+grep -q '分支：unknown' "$COMMENT_LOG" && pass "non-task branch withheld" || fail "unsafe branch"
 grep -q '分支' "$COMMENT_LOG" && pass "audit comment carries branch field" || fail "audit comment missing branch field"
 run issue claim 99 get
 [[ "$(last)" == "claimed" ]] && pass "claim get -> claimed" || fail "claim get got '$(last)', want claimed"

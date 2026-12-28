@@ -4,6 +4,10 @@
 
 候选基线：`ef55e91`（执行交接）上的 QA 测试新增提交。判定依据：Issue #49 冻结 plan 步骤 1–3、`references/runtime-output.md`、`templates/run-summary.md`、SKILL.md §2.1/§3.7/§3.9。
 
+## #114 的认领冲突复核
+
+下表保留 #49 的历史结论。含 #114 的源码按 [认领回执协议](../references/runtime-output.md#claim-receipts) 复核 S07。遇到其他会话持有的标签应拒绝抢占，只报告占用和严格核对方法，不复制历史身份或工作树信息，不追加审计评论。用 `bash test/iloop-claim-audit-invariants.sh` 在三端模拟旧记录及交错会话，核对退出码、标签、原始请求与事件。
+
 ## 五类节点与等待原因
 
 | 场景 | 输入 | 摘要应有的状态 / 依据 / 下一步 | 依据 | 审阅结果 |
@@ -14,7 +18,7 @@
 | S04 `pause`：环境失败 | 缺 CLI/授权或测试环境不可用 | 记录 `[unverified]` 与恢复条件；不增加 retry、不判 PASS | SKILL §2.1/§3.7 | PASS |
 | S05 `pause`：计划缺陷 | 实现发现验收不可满足或写成 HOW | 停止实现，交 PM 修订；摘要不宣称原计划已满足 | roles/developer 停止条件、SKILL §3.4 | PASS |
 | S06 `pause`：QA FAIL | 黑盒证据违反冻结验收 | 只登记一次本轮 retry，退 `riper-plan`；摘要区分确认失败与无法验证 | SKILL §3.7、§2.1 | PASS |
-| S07 `pause`：认领冲突 | 目标 Issue 已被其他会话认领 | 不抢占，报告既有认领（会话/时间/worktree/分支）并停止 | SKILL §1.2(4)、§3.0.1 | PASS |
+| S07 `pause`：认领冲突（仅 #49 基线） | 目标 Issue 已被其他会话认领 | 不抢占，报告既有认领（会话/时间/worktree/分支）并停止 | SKILL §1.2(4)、§3.0.1 | PASS |
 | S08 `resume` | 从暂停/blocked/重试恢复 | 开启新 `run_id`，摘要记录前序 run；先严格读取 Issue 去重，再继续 | runtime-output run_id、写回规则 | PASS |
 | S09 `close` | 全部 PASS 或转 blocked | 说明验证证据、交付状态或卡点；未交付不得宣称关闭/发布完成 | SKILL §3.7、§2.1 | PASS |
 | S10 写回失败/部分完成 | 评论写入失败或回读不一致 | 如实报告失败/部分完成，保留已做动作；重试前先查标记，不盲目重复评论 | runtime-output 写回规则 | PASS |
