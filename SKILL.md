@@ -262,11 +262,13 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 | 操作 | 可用角色 | 说明 |
 |------|----------|------|
-| `issue claim <N> claim` | 三角色 | 写 `riper-claimed` 标签 + 一条审计评论（会话标识 / UTC 时间戳 / worktree 路径 / 分支）；**若已被认领则拒绝并回显既有认领，不抢占** |
-| `issue claim <N> release` | 三角色 | 移除标签 + 释放评论；未认领时幂等只报告 |
+| `issue claim <N> claim` | 三角色 | 写 `riper-claimed` 标签，再写匿名审计评论，保留本任务的 `claim_ref`。**已被认领则拒绝，不抢占** |
+| `issue claim <N> release` | 三角色 | 有权释放时传回原认领引用，移除标签后记录实际结果。未认领时幂等只报告 |
 | `issue claim <N> get` | 三角色（只读） | 输出 `claimed` / `unclaimed`，供自动挑选廉价可靠读取（同构 `retry get`） |
 
-唯一入口：`./scripts/git-ops.sh issue claim <N> <claim|release|get>`。`issue label` 子命令被禁止触碰本族（保证标签与审计评论同时落地）。
+唯一入口：`./scripts/git-ops.sh issue claim <N> <claim|release|get>`。`issue label` 子命令被禁止触碰本族。标签与审计分步写入，分别核对结果。
+
+**认领交接**　认领后从成功输出提取 `claim_ref=` 后的完整有效值，绑定在当前任务、仓库和工单的宿主上下文中。不要发送回执到公开评论、写入仓库或设为全局变量。交接与暂停保留引用，恢复时核对原任务和远端后沿用，不随 run 换号。授权释放时仅为该命令传 `ILOOP_CLAIM_REF="${ref:?}"`。绝不从评论、同票最近会话或其他工单复制引用。失效或冲突即停，禁止清掉引用重试。无新版引用时先严格读取并人工确认处置权。单独授权的无引用释放只能标未知。详见[认领回执协议](references/runtime-output.md#claim-receipts)。
 
 **认领时机与局限**：认领应在 `workspace start <N>` 成功（先过同机分支快失败这道硬闸）之后再写远端信号；释放在闭环终态（`riper-verified`）或转 `riper-blocked` 时执行。**陈旧认领（长时间无状态推进）只报告、不自动抢占**——抢占属影响他人工作的动作，处置权交回用户。**认领是尽力而为的信号、非硬分布式锁**：两会话可能都读到"未认领"而先后写入，真·同时竞态无法靠标签消除，同机硬闸是 workspace 的 `riper/<N>` 分支快失败。
 

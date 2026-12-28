@@ -73,6 +73,27 @@ task render 1 '# Resume'
 
 获准后用 `task --role developer issue summary 42 2 "$body"` 发布摘要，只传标题和正文。回执不明时用相同参数加 `--recover` 只读核对，冲突或读取不全时停止。平台限制与离线复测见[事件与摘要契约](references/runtime-output.md)。
 
+## 认领、交接和释放
+
+当前源码为每次认领单独生成匿名编号。平台仍显示其自身的作者信息。用 `issue claim 42 get` 核对占用，已认领的工单应跳过。陈旧或有争议的认领交人工判断。
+
+下列示例会写入当前平台。仅在获准的任务中使用，将 42 全部换成本票编号。工作区建立后，用 Bash 接收回执。
+
+```bash
+out=$(bash scripts/git-ops.sh --role developer issue claim 42 claim) || exit 1
+printf '%s\n' "$out"
+ref=$(printf '%s\n' "$out" | sed -n 's/^claim_ref=//p')
+case "$ref" in v1:42:c-*) ;; *) exit 1 ;; esac
+```
+
+宿主将 `ref` 保留在本任务上下文，跨 Shell、角色和暂停恢复传递。运行编号可以变化。独立确认有权释放后，将原认领回执传回本票。
+
+```bash
+ILOOP_CLAIM_REF="${ref:?}" bash scripts/git-ops.sh --role reviewer issue claim 42 release
+```
+
+核对两条评论的工单、动作和匿名编号。回执不授予权限。过期或冲突的回执会阻止移除。回执未知、结果不确定或响应丢失时，先 `issue get 42 --strict`，不转抄历史个人信息，不盲重试。旧版无回执的认领经单独确认允许释放时，关联记录为未知。详见[回执核对与恢复](references/runtime-output.md#claim-receipts)。
+
 ## 第三方 Issue 接入
 
 `/iloop <N>` 和裸 `/iloop` 经确认的目标都会先判断是否需要接入。外部或来源未知、尚无有效接入记录的 Issue 交给 Planner，先查证，再修标签：
@@ -170,6 +191,7 @@ scripts/git-ops.sh       平台路由、Issue 操作与安全约束
 scripts/check-update.sh  对照远端最高稳定 tag 检查已安装 Skill 是否有更新
 scripts/feedback.sh      离线反馈草稿与全局纠错反馈队列
 scripts/run.sh            任务绑定、摘要渲染与事件去重
+scripts/claim-receipt.sh  认领回执与当前工单记录核对
 scripts/summary.sh        获授权的阶段摘要写回与核对
 scripts/runtime-events.sh 可选的 fd3 NDJSON 运行事件输出
 scripts/integration.sh   由 git-ops.sh 加载的推送、PR、Release 与清理操作

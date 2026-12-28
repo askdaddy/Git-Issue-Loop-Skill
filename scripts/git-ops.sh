@@ -104,7 +104,7 @@ Commands:
   git-ops.sh issue priority <num> <p0|p1|p2|p3|none>    设置优先级；none 仅显式 PM 清空并回读
   git-ops.sh issue status <num> <riper-*|none>          切换状态；none 仅显式角色清其有权状态
   git-ops.sh issue retry <num> <incr|get|reset>    重试计数持久化（排他 riper-retry-K；incr 仅 QA 可用）
-  git-ops.sh issue claim <num> <claim|release|get> 认领互斥（非排他 riper-claimed；claim 写标签+审计评论，已认领则拒绝抢占）
+  git-ops.sh issue claim <num> <claim|release|get> 认领互斥，已认领拒绝抢占。保存 claim_ref，释放时经 ILOOP_CLAIM_REF 传回
   git-ops.sh issue label <num> add <label>         添加自由标签（上下文召回用）
   git-ops.sh issue label <num> remove <label>      移除自由标签
   git-ops.sh labels init                            初始化标签体系（4 优先级 + 7 状态 + 3 重试 + 1 认领，幂等）
@@ -414,7 +414,7 @@ STATUS_LABELS="riper-research riper-innovation riper-plan riper-execute riper-re
 RETRY_LABELS="riper-retry-1 riper-retry-2 riper-retry-3"
 # 认领：多会话并行时标记 Issue 已被某会话认领（第四类，受管但**不排他**，计入内置标签）。
 # 与 retry 同构——把「谁认领了」落到 Issue 标签而非依赖 Agent 跨会话记忆；自动挑选跳过已认领项。
-# 仅经 issue claim <N> claim|release|get 操作（保证标签与审计评论同时落地），禁用 issue label 触碰。
+# 仅经 issue claim <N> claim|release|get 操作（标签和审计分步写入，结果分别核对），禁用 issue label 触碰。
 CLAIM_LABELS="riper-claimed"
 
 # 标签元数据：输出「颜色 描述」，颜色为 6 位 hex（不带 #），供 labels init 建标签时使用。
@@ -598,7 +598,7 @@ check_permission() {
         exit 1
       fi
       if is_claim_label "${value}"; then
-        log_error "标签 '${value}' 属认领族，请改用 'issue claim <num> claim|release|get' 子命令（保证标签与审计评论同时落地）。"
+        log_error "标签 '${value}' 属认领族，请改用 'issue claim <num> claim|release|get' 子命令（标签和审计分步写入，结果分别核对）。"
         exit 1
       fi
       ;;
@@ -1314,10 +1314,31 @@ raw_issue_labels() {
   esac
 }
 
-# tea 详情没有内置 jq。只投影顶层 labels 数组，跳过 author 等其他对象；
-# 必须读完整个响应，不能把半截 JSON、缺字段或其他对象中的 name 当成标签。
-tea_set_labels() {
-  LC_ALL=C awk '
+# tea 无内置 jq。共用完整 JSON 读取，按需投影标签、评论计数或独立评论。
+# 不从嵌套的 author 等对象取标签或审计字段。
+tea_project() {
+  LC_ALL=C awk -v projection="$1" -v issue="${2:-}" '
+    # The comment projection shares the strict JSON reader, not the human
+    # table renderer. Only structural fields and complete bodies count.
+    function scalar(k,v) {
+      if (k=="body") {body=v; return}
+      if (v !~ /^(0|[1-9][0-9]*)$/) exit 1
+      if (k=="id") id=v
+      if (k=="index") number=v
+      if (k=="comments") total=v
+    }
+    function emit_note(    n,i,lines) {
+      if (id !~ /^[1-9][0-9]*$/ || !("body" in fields)) exit 1
+      print "C" id
+      # A literal backslash cannot start a structural newline. Leave
+      # unrelated escape sequences opaque. Noncanonical audits never match.
+      gsub(/\\\\/, "\\\\x5c", body)
+      gsub(/\\r\\n|\\n/, "\n", body)
+      n=split(body, lines, "\n")
+      for (i=1;i<=n;i++) print "B" lines[i]
+      for (i in fields) delete fields[i]
+      id=body=""
+    }
     function take(c) {
       sub(/^[ \t\r\n]+/, "", rest)
       if (substr(rest,1,1) != c) return 0
@@ -1333,6 +1354,8 @@ tea_set_labels() {
       if (depth > 64) exit 1
       obj=take("{")
       if (obj || take("[")) {
+        if (kind=="notes" && obj || (kind=="note" || kind=="meta") && !obj) exit 1
+        if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") exit 1
         if ((kind=="issue" || kind=="label") && !obj || kind=="labels" && obj) exit 1
         end=obj ? "}" : "]"
         if (!take(end)) {
@@ -1344,27 +1367,43 @@ tea_set_labels() {
               if (kind=="issue" && key=="labels") child="labels"
               if (kind=="label" && key=="name") child="name"
               if (child!="" && ++seen>1) exit 1
+              if (kind=="meta" && (key=="index" || key=="comments") ||
+                  kind=="note" && (key=="id" || key=="body")) {
+                if (fields[key]++) exit 1
+                child=key
+              }
             } else if (kind=="labels") child="label"
+              else if (kind=="notes") child="note"
             value(child, depth+1)
           } while (take(","))
           if (!take(end)) exit 1
         }
+        if (kind=="note") emit_note()
+        if (kind=="meta") {
+          if (number!=issue || !("comments" in fields)) exit 1
+          print "N" total
+        }
         if (kind=="name" || (kind=="issue" || kind=="label") && !seen) exit 1
       } else if (substr(rest,1,1)=="\"") {
         if (kind=="issue" || kind=="labels") exit 1
+        if (kind=="meta" || kind=="notes" || kind=="note") exit 1
         name=str()
+        if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") scalar(kind,name)
         if (kind=="label" || kind=="name") {
           # Managed names are plain ASCII. Never guess an escaped spelling.
           if (name=="" || name ~ /\\/) exit 1
           print name
         }
+      } else if (kind=="comments" || kind=="index" || kind=="id") {
+        if (!match(rest,/^[0-9]+/)) exit 1
+        scalar(kind,substr(rest,1,RLENGTH)); rest=substr(rest,RLENGTH+1)
       } else {
         if (kind!="" || !match(rest,/^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)) exit 1
         rest=substr(rest,RLENGTH+1)
       }
     }
     { rest=rest $0 "\n" }
-    END { value("issue",0); if (rest !~ /^[ \t\r\n]*$/) exit 1 }
+    END { value(projection,0); if (rest !~ /^[ \t\r\n]*$/) exit 1 }
   '
 }
 
@@ -1396,7 +1435,7 @@ read_set_labels() {
       ;;
     tea)
       if out="$(tea_cmd issues "$num" --output json --fields labels 2>&1)"; then
-        tea_set_labels <<< "$out"
+        tea_project issue <<< "$out"
         return
       fi
       [[ "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]] || return 1
@@ -1816,62 +1855,97 @@ cmd_issue_retry() {
 }
 
 # ---------------------------------------------------------------------------
-# 组织认领/释放审计评论载体：动作 + git 用户 + UTC 时间戳 + worktree 路径 + 分支 + 主机名。
-# 供人工审计与陈旧认领判定。任一字段不可得时占位降级（不报错）——审计信息尽力而为，
-# 缺失不阻断认领。命令替换一律 `|| true`：set -e 下 git config/hostname 失败会误杀赋值。
-# 用法：claim_audit_body <claim|release> <num>
+# Only public coordination facts belong in the request sent to the CLI.
+# The platform supplies its own author. Never consult Git identity or hostname.
 claim_audit_body() {
-  local action="$1" num="$2"
-  local user email ts wt br host verb
-  user="$(git config user.name 2>/dev/null || true)";  [[ -n "${user}"  ]] || user="(未知)"
-  email="$(git config user.email 2>/dev/null || true)"; [[ -n "${email}" ]] || email="(未知)"
-  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"; [[ -n "${ts}" ]] || ts="(未知)"
-  wt="$(git rev-parse --show-toplevel 2>/dev/null || true)"; [[ -n "${wt}" ]] || wt="$(pwd -P)"
-  br="$(current_branch 2>/dev/null || true)"; [[ -n "${br}" ]] || br="(非分支/detached)"
-  host="$(hostname 2>/dev/null || true)"; [[ -n "${host}" ]] || host="(未知)"
-  if [[ "${action}" == "claim" ]]; then verb="认领"; else verb="释放"; fi
-  printf '%s\n' \
-    "RIPER ${verb}：Issue #${num}" \
-    "" \
-    "- 动作：${action}" \
-    "- 会话标识：${user} <${email}> @ ${host}" \
-    "- 时间戳（UTC）：${ts}" \
-    "- worktree 路径：${wt}" \
-    "- 分支：${br}" \
-    "" \
-    "> 由 issue claim 自动组织。认领是跨会话尽力而为的信号、非硬锁；同机硬闸为 workspace start 的 riper/<N> 分支快失败。"
+  local action="$1" num="$2" verb ts branch=unknown root ref
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || return 2
+  case "$action" in claim) verb=认领 ;; release) verb=释放 ;; *) return 2 ;; esac
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || ts=unknown
+  [[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || ts=unknown
+  if root="$(git rev-parse --show-toplevel 2>/dev/null)" && [[ -d "$root" ]] &&
+     ref="$(git symbolic-ref -q HEAD 2>/dev/null)" && [[ "$ref" == "refs/heads/riper/$num" ]]; then
+    branch="riper/$num"
+  fi
+  case "$action:${4:-unknown}" in
+    claim:claimed|release:unclaimed) ;;
+    *) verb="${verb}（未确认）" ;;
+  esac
+  printf '%s\n' "RIPER ${verb}：Issue #$num" "" \
+    "- 动作：$action" "- 时间戳（UTC）：$ts" "- 分支：$branch" \
+    "- 认领号：${3:-unknown}" "- 标签：${4:-unknown}"
 }
 
 # ---------------------------------------------------------------------------
 # 认领互斥：把「某 Issue 已被某会话认领」落到非排他的 riper-claimed 标签 + 审计评论。
 # 用法：cmd_issue_claim <num> <claim|release|get>
 #   get     —— 输出 claimed / unclaimed（廉价可靠读取，供自动挑选跳过判定；不限角色）。
-#   claim   —— 已认领则回显既有认领并 exit 1（拒绝抢占，C7）；否则写标签 + 审计评论。
+#   claim   —— 已认领则安全提示并 exit 1（拒绝抢占，C7）；否则写标签 + 审计评论。
 #   release —— 移除标签 + 释放评论；未认领时幂等只报告。
 # 跨族安全：仅触碰 CLAIM_LABELS，绝不影响 p0~p3 / riper-* 状态 / riper-retry-*。
 # 尽力而为：读后写非原子，真·同时竞态可能双双通过检查；同机硬闸是 workspace 分支快失败。
 # ---------------------------------------------------------------------------
+# A successful label call, the observed label, and an audit receipt are
+# independent. A read failure is never an empty label set.
 claim_audit_write() {
-  # A zero exit from the label call is evidence for that step only.
-  if [[ "$3" == 0 ]]; then
-    _iloop_evt_mark partial unknown audit-failed remote-write
-  else
-    _iloop_evt_mark failed unknown audit-failed unknown
+  local action="$1" num="$2" failed="$3" token="$4"
+  local body rc=0 ref=unknown labels observed=unknown wanted=claimed label_step=调用返回成功
+  if [[ "$action" == release ]]; then wanted=unclaimed; fi
+  if [[ "$failed" != 0 ]]; then label_step=调用报错; fi
+  if labels="$(read_set_labels "$num" 2>/dev/null)"; then
+    observed=unclaimed
+    if grep -Fxiq riper-claimed <<< "$labels"; then observed=claimed; fi
+    _ILOOP_EVT_OBSERVED="$observed"
+    if [[ "$observed" == "$wanted" ]]; then
+      _ILOOP_EVT_VERIFICATION=confirmed
+    else
+      _ILOOP_EVT_VERIFICATION=mismatch
+    fi
   fi
-  cmd_issue_comment "$2" "$(claim_audit_body "$1" "$2")"
-  if [[ "$3" == 0 ]]; then
-    _iloop_evt_mark success unknown audited remote-write
-  else
-    _iloop_evt_mark partial unknown removal-uncertain remote-write
+  body="$(claim_audit_body "$action" "$num" "$token" "$observed")" || return 1
+  # Providers can echo the request, URL or credentials on either stream.
+  (cmd_issue_comment "$num" "$body") >/dev/null 2>&1 || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    if [[ "$failed" == 0 ]]; then
+      _iloop_evt_mark partial unknown audit-failed remote-write
+    else
+      _iloop_evt_mark failed unknown audit-failed unknown
+    fi
+    log_error "Issue #${num} $action 标签${label_step}，回读 ${observed}。审计评论回执未确认（退出码 ${rc}），可能已落地。请用 issue get $num --strict 核对标签与评论，勿直接重发。"
+    return "$rc"
   fi
+
+  if [[ "$action" == claim ]]; then
+    if [[ "$observed" == claimed ]]; then
+      ref="$(claim_reference "$num" "$token" "$body" 2>/dev/null)" || ref=unknown
+    fi
+    printf 'claim_ref=%s\n' "$ref"
+    if [[ "$ref" == unknown ]]; then
+      log_info "认领引用未知。请用 issue get $num --strict 核对完整记录，不可据此推断归属。"
+    fi
+  fi
+  if [[ "$observed" != "$wanted" || "$failed" != 0 ]]; then
+    if [[ "$action" == release ]]; then
+      _iloop_evt_mark partial unknown removal-uncertain remote-write
+    else
+      _iloop_evt_mark partial unknown claim-uncertain remote-write
+    fi
+    log_info "Issue #${num} $action 标签${label_step}，回读 ${observed}。审计评论调用返回成功，请用 issue get $num --strict 核对实际状态，勿自动重试。"
+    return 0
+  fi
+  _iloop_evt_mark success unknown audited remote-write
+  log_info "Issue #${num} $action 标签回读确认 ${observed}，审计评论调用返回成功。"
 }
 
 cmd_issue_claim() {
-  local num="$1" action="$2"
+  local num="$1" action="$2" token=unknown hex ref
+  local helper
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claim-receipt.sh"
 
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || { log_error "认领仅接受正整数 Issue 编号。"; return 1; }
   # 读当前是否已认领（大小写不敏感命中 riper-claimed）
   local claimed=0 lab lab_lc current
-  if ! current="$(raw_issue_labels "${num}")"; then
+  if ! current="$(raw_issue_labels "${num}" 2>/dev/null)"; then
     log_error "无法读取 Issue #${num} 的实际标签，不能确定认领状态。"
     return 1
   fi
@@ -1896,14 +1970,20 @@ cmd_issue_claim() {
         _iloop_evt_mark denied unknown already-claimed none
         # C7：不抢占。回显既有认领信号，处置权交回人工/用户。
         log_error "Issue #${num} 已被认领（存在 riper-claimed 标签）——本脚本不会抢占。"
-        log_error "请查看该 Issue 最近的认领评论确认持有者（会话/时间/worktree/分支）："
-        log_error "  ./scripts/git-ops.sh issue get ${num}"
+        log_error "请核对本票的认领与释放记录，勿转抄历史身份信息。"
+        log_error "  ./scripts/git-ops.sh issue get ${num} --strict"
         log_error "陈旧认领的处置权属于用户；确认无主后再由人工执行 release。"
         exit 1
       fi
-      raw_label_add "${num}" "riper-claimed"
-      claim_audit_write claim "$num" 0
-      log_info "已认领 Issue #${num}（写入 riper-claimed 标签 + 审计评论）。"
+      source "$helper"
+      if hex="$(_iloop_evt_rand_hex)"; then token="c-$hex"; fi
+      local add_rc=0
+      raw_label_add "$num" riper-claimed verified-set >/dev/null 2>&1 || add_rc=$?
+      if [[ "$add_rc" != 0 ]]; then
+        log_error "Issue #$num 认领标签调用失败（退出码 ${add_rc}），未发审计评论。请先严格回读，勿盲重试。"
+        return "$add_rc"
+      fi
+      claim_audit_write claim "$num" 0 "$token"
       ;;
     release)
       check_permission claim-write
@@ -1914,9 +1994,22 @@ cmd_issue_claim() {
         log_info "Issue #${num} 未被认领，无需释放（幂等）。"
         return 0
       fi
-      raw_label_remove "${num}" "riper-claimed"
-      claim_audit_write release "$num" "$remove_failed"
-      log_info "已释放 Issue #${num} 的认领（移除 riper-claimed 标签 + 释放评论）。"
+      # A supplied binding is a constraint. Never drop it and silently
+      # release a different claim. A separately authorized legacy release
+      # without a binding carries no inferred attribution.
+      if [[ -n "${ILOOP_CLAIM_REF:-}" ]]; then
+        source "$helper"
+        if [[ "$ILOOP_CLAIM_REF" =~ ^v1:([1-9][0-9]*):(c-[0-9a-f]{32}):[a-f0-9]+$ && "${BASH_REMATCH[1]}" == "$num" ]]; then
+          token="${BASH_REMATCH[2]}"
+        fi
+        if ! ref="$(claim_reference "$num" "$token" 2>/dev/null)" || [[ "$ref" != "$ILOOP_CLAIM_REF" ]]; then
+          _iloop_evt_mark failed unknown association-unknown none
+          log_error "Issue #${num} 认领关联未知，未移除标签。请核对本票的原始回执、完整评论和释放权限。"
+          return 1
+        fi
+      fi
+      raw_label_remove "$num" riper-claimed >/dev/null 2>&1
+      claim_audit_write release "$num" "$remove_failed" "$token"
       ;;
     *)
       usage

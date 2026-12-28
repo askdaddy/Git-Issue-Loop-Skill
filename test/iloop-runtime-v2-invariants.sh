@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # #113. Offline black-box checks. No real CLI, token or workspace mutation.
 set -euo pipefail
-unset PYTHONOPTIMIZE ILOOP_RUN_ID ILOOP_EVENTS_FD ILOOP_CONTEXT ILOOP_SMOKE_REPO
+unset PYTHONOPTIMIZE ILOOP_CLAIM_REF ILOOP_RUN_ID ILOOP_EVENTS_FD ILOOP_CONTEXT ILOOP_SMOKE_REPO
 cd "$(dirname "$0")/.."
 python3 -u - <<'PY'
 from concurrent.futures import ThreadPoolExecutor
@@ -227,7 +227,8 @@ def matrix(d, tool):
     issue("priority", secret, role="planner", rc=1, target="unknown")
     labels()
     issue("claim", "get", observed="unclaimed", verification="confirmed")
-    assert issue("claim", "claim", checkpoint="audited")[3] == ["comment"]
+    claim_reads = ["snapshot"] if tool == "glab" else ["header", "snapshot"]
+    assert issue("claim", "claim", checkpoint="audited")[3] == ["comment"] + claim_reads
     assert state() == ["riper-claimed"]
     issue("claim", "claim", rc=1, result="denied", checkpoint="already-claimed")
     issue("claim", "release", mode="delete-fail", result="partial", checkpoint="removal-uncertain")

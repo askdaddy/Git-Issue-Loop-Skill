@@ -33,7 +33,7 @@ def snapshot():
     trace("snapshot")
     if mode == "read-error" or (mode == "post-error" and comments):
         reject()
-    count = len(comments) + int(mode == "truncated")
+    count = len(comments) + int(mode in ("truncated", "gap"))
     url = "https://secret.invalid/private/issues/7"
     if tool == "gh":
         data = {"number": 7, "url": url, "comments": [
@@ -55,7 +55,23 @@ def snapshot():
         print("END")
 
 
-if command in ("issue comment", "issue note", "comments add"):
+if tool == "tea" and labels.option(args, "--fields") == "index,comments":
+    trace("header")
+    print(json.dumps({"index": args[1], "comments": len(comments)+int(mode in ("truncated", "gap"))}))
+elif tool == "tea" and command == "comments list":
+    trace("snapshot")
+    if mode == "read-error":
+        reject()
+    print(json.dumps([{"id": None if mode == "no-id" else i, "body": body} for i, body in enumerate(comments, 91)],
+                     ensure_ascii=False))
+elif "--comments" in args and "--output" not in args:
+    trace("readback")
+    for body in comments:
+        print(body)
+elif tool == "tea" and command == "issues 7" and "--output" not in args:
+    trace("header")
+    print("Issue #7")
+elif command in ("issue comment", "issue note", "comments add"):
     trace("comment")
     if mode == "audit-fail":
         reject()
@@ -73,7 +89,7 @@ elif command == "issue view" and "C\"" in query and "END" in query:
     snapshot()
 elif tool == "gh" and command == "issue view" and len(args) == 3:
     trace("header")
-    print(f"comments:\t{len(comments)+int(mode=='truncated')}\nnumber:\t7\n--")
+    print(f"comments:\t{len(comments)+int(mode in ('truncated', 'gap'))}\nnumber:\t7\n--")
     print(os.environ.get("ISSUE_BODY", ""))
 elif args[0] in ("pr", "mr", "pulls") and labels.option(args, "--json") != "number,url":
     op = args[1] if args[1] in ("list", "create") else "view"

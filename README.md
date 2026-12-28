@@ -162,6 +162,27 @@ Only the subshell opens fd 3 and sets the switch. Expect two v2 events with one 
 
 Send authorized summaries with `task --role developer issue summary 42 2 "$body"`. Supply the title and text without a marker. If unsure of delivery, use the same arguments with `--recover` for read-only reconciliation. Stop on incomplete reads or conflicts. See the [event and summary contract](references/runtime-output.md) for platform limits and offline checks.
 
+## Coordinate a claim
+
+The current source uses a fresh anonymous ID for each claim. The platform still shows its own author. Check `issue claim 42 get` for occupancy. Skip claimed issues and leave disputed or stale claims for human review.
+
+These examples write to the configured platform. Use an authorized task and replace 42 throughout. After starting the worktree, capture the receipt in Bash.
+
+```bash
+out=$(bash scripts/git-ops.sh --role developer issue claim 42 claim) || exit 1
+printf '%s\n' "$out"
+ref=$(printf '%s\n' "$out" | sed -n 's/^claim_ref=//p')
+case "$ref" in v1:42:c-*) ;; *) exit 1 ;; esac
+```
+
+Keep `ref` in the task context across shell changes, roles and resume. A run ID can change during a claim. After independently confirming permission to release, pass the original receipt back for that task.
+
+```bash
+ILOOP_CLAIM_REF="${ref:?}" bash scripts/git-ops.sh --role reviewer issue claim 42 release
+```
+
+Match the anonymous ID, issue and action in both comments. The receipt cannot grant permission. A stale or conflicting receipt stops removal. An unknown receipt, an uncertain result or a lost response calls for `issue get 42 --strict` before deciding what to do. Avoid copying historical personal data or retrying blindly. A separately authorized release of a legacy claim without a receipt records unknown linkage. See [receipt checks and recovery](references/runtime-output.md#claim-receipts).
+
 ## Third-party Issue intake
 
 Both `/iloop <N>` and the confirmed target from bare `/iloop` check whether the
@@ -330,6 +351,7 @@ scripts/git-ops.sh       Platform routing, Issue operations, and safeguards
 scripts/check-update.sh  Compares the installed Skill against the highest stable tag
 scripts/feedback.sh      Offline drafts and the global correction-only feedback queue
 scripts/run.sh           Task binding, local summary rendering and event replay
+scripts/claim-receipt.sh Task-scoped claim receipt verification
 scripts/summary.sh       Comment reconciliation for authorized summaries
 scripts/runtime-events.sh Opt-in NDJSON runtime events written to fd 3
 scripts/integration.sh   Push, PR, Release, and cleanup operations loaded by git-ops.sh
