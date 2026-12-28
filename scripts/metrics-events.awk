@@ -90,11 +90,11 @@ function coverage(    k,id,item,reason,matchCount) {
         print "30 call",issue[slot[id]],id,version[id],action[id],
               (reason ? "unknown:" reason : receipt[id] ? "matched" : "uncovered")
     }
-    print "02 rate coverage call","total=" expected+skipped,"expected=" expected+0,"excluded=" skipped+0,
+    print "02 rate coverage call","total=" expected+skipped,"expected=" (reliable && !unclear ? expected+0 : "unknown"),"excluded=" skipped+0,
           "invalid=" malformed+0,"conflicts=" conflict+0,"orphan=" orphan+0,"after-cutoff=" late+0,
           (reason ? "unknown:" reason : "matched=" matchCount+0 " uncovered=" expected-matchCount " " matchCount+0 "/" expected)
     if (reason) print "03 duration command precision=1000ms unknown:" reason
-    else print "03 duration command precision=1000ms unit=s","valid=" measured+0,
+    else print "03 duration command precision=1000ms unit=s","total=" expected+0,"excluded=" skipped+0,"valid=" measured+0,
                "unknown=" expected-measured,"zero-ticks=" coarseZero+0,
                "sum=" (measured ? commandSeconds+0 : "unknown")
 }

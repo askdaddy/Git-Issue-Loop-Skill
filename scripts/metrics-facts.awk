@@ -10,12 +10,13 @@ function rate(metric,unit,    yes,n,u,x) {
           "yes=" yes,"no=" n-yes,(n ? yes "/" n : "unknown:no-decidable-sample")
 }
 function review(k,t,    r,when) {
-    if (NF!=8 || !number($6) || $6>100000 || $7!~/^(pass|fail|unknown)$/) invalid("review")
+    if (NF!=8 || !number($6) || $7!~/^(pass|fail|unknown)$/) invalid("review")
     r=$6+0
     when=($8=="none" ? -2 : stamp($8))
     if ($7!="fail" && when>=0) invalid("rework without confirmed failure")
     if ((t,r) in roundKey) ambiguous[t]=1
     roundKey[t,r]=k
+    print "24 review",t,ref[k],"round=" r,$7,"rework=" (when>cutoff ? "?" : $8)
     verdict[k]=$7; redo[k]=when
     rounds[t]++
     if (at[k]<0) ambiguous[t]=1
@@ -28,8 +29,8 @@ function quality(t,    i,k,first,prev,n,bad,status,reason) {
         k=roundKey[t,i]
         if (at[k]<prev) ambiguous[t]=1
         prev=at[k]
-        if (redo[k]>=0 && redo[k]<at[k]) ambiguous[t]=1
-        if (redo[k]>=0 && redo[k]<=cutoff) n++
+        if (redo[k]>=0 && redo[k]<at[k]) bad=1
+        if (redo[k]>=at[k] && redo[k]>=0 && redo[k]<=cutoff) n++
         else if (redo[k]!=-2 || verdict[k]=="unknown") bad=1
     }
     first=roundKey[t,1]
@@ -100,11 +101,11 @@ function pair(id,    a,b,x) {
     a=endpoint[id,"claim"]; b=endpoint[id,"release"]
     if (collision[id] || !a || !b) {
         gaps["occupancy"]++
-        print "21 interval occupancy",issue[a ? a : b],"unknown-pair",ref[a],ref[b]
+        print "21 interval occupancy",issue[a ? a : b],"unknown-pair"
     } else if (interval(a,"occupancy",at[a],at[b])) {
         x=right[a]-left[a]
         elapsed("occupancy",x)
-        print "21 interval occupancy",issue[a],ref[a],ref[b],x
+        print "21 interval occupancy",issue[a],ref[a],ref[b],left[a],right[a],x
     }
 }
 function pauseSegment(k,t,    end,broken) {

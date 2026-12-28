@@ -543,6 +543,8 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 
 ## 3.9 运行时输出与阶段摘要（可选观测）
 
+用户明确要求按窗口复算时依照[统计说明](references/window-metrics.md)，从已授权快照运行 `bash scripts/metrics.sh report`。只有明确指定仓库和工单并允许读取才使用 `select`。单独统计不触发选票、认领、初始化、发评论或采集。分开历史与模拟，信息不足标未知，报告各指标的分母、证据定位与排除原因。
+
 标准入口 `scripts/run.sh` 与 `git-ops.sh` 同目录。脚本路径以 Skill 根为准，工作目录保持目标项目。宿主必须为每轮独立保存上下文和下一节点序号。
 
 1. 启动一次，保存 `ctx=$(bash scripts/run.sh start N)` 返回的完整句柄。为本任务绑定参数前缀 `bash scripts/run.sh --context "$ctx"`，后续每次新 shell 都由宿主自动带上该前缀再追加 `--role ROLE …`，不可要求操作者逐条填号。单个工作流脚本也可由 `bash scripts/run.sh start N -- bash workflow.sh` 启动，子进程自动继承 `ILOOP_CONTEXT`。角色交接保留绑定和节点序号。切换仓库、工单、并行任务均新建独立绑定，不共享全局变量或文件。

@@ -86,7 +86,7 @@ $1=="replace" {
     at[key]=stamp($5)
     issue[key]=$2; kind[key]=$1; ref[key]=$3
 }
-function prepare(    k,j,t,ns) {
+function prepare(    k,j,t) {
     if (!header) invalid("empty input")
     for (k in revisions) {
         j=successor[k]
@@ -112,9 +112,9 @@ function inventory(    k,t) {
     print "01 sample tickets=" nt+0, "complete=" counts["complete"]+0, "partial=" counts["partial"]+0, "missing=" counts["missing"]+0
     for (k in data) {
         split(data[k],f)
-        print "11 fact", issue[k], kind[k], ref[k], f[4], f[5],
+        print "11 fact", issue[k], kind[k], ref[k], f[4], (at[k]>cutoff ? "?" : f[5]),
               (k in hidden ? "revision-excluded" : at[k]>cutoff ? "after-cutoff" : "available"),
-              (k in prior ? "replaces=" ref[prior[k]] : "")
+              (k in prior ? "replaces=" ref[prior[k]] : "-")
     }
 }
 END {

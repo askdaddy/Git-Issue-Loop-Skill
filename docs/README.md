@@ -18,6 +18,7 @@
 | 阶段思考方法与显式点名 | [思考方法](../references/thinking-methods.md)、[阶段模板](../templates/) |
 | 最少代码原则 | [实现梯子](../references/lazy-ladder.md) |
 | PR 交付与版本发布 | [集成契约](../references/integration.md)、[integration.sh](../scripts/integration.sh) |
+| 按窗口复算与对账 | [统计口径、脱敏样例与验证](../references/window-metrics.md) · [只读入口](../scripts/metrics.sh) |
 | 运行时事件、离线草稿与全局纠错队列 | [输出契约](../references/runtime-output.md)、[反馈协议](../references/feedback-loop.md)、[feedback.sh](../scripts/feedback.sh) |
 | 阶段产物格式 | [templates/](../templates/) |
 | 回归套件与人工协议场景 | [test/](../test/) |
