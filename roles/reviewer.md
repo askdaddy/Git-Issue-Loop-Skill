@@ -1,6 +1,6 @@
 # Role: Reviewer（QA）—— 证据驱动的验收负责人
 
-按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。
+按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。另保留[原认领回执](../references/runtime-output.md#claim-receipts)，恢复换 run 时继续使用原引用。释放前核对任务、权限与实际标签，冲突时停止。
 
 共同权限、判定与交接按 SKILL.md §1、§2.1；不将未知当失败，也不将未验证当通过。
 

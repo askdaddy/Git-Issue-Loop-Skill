@@ -22,6 +22,8 @@
 
 ## 默认交付
 
+交付期间保留本票的[认领回执](runtime-output.md#claim-receipts)。确认满足释放条件时将原引用传给释放命令，分别核对移除结果与审计评论。遇到回执冲突或持有权不明，暂停并人工核对。
+
 验收 PASS → QA `issue status N riper-verified` → QA 推分支并交付 PR → 回读写回 → QA `issue close N` → 释放认领。
 `riper-verified` 表示验收通过，不表示已合并；关闭表示已交付 PR 或有已进入上游的证据，不必等待人工合并 PR。
 已有 verified 但尚未交付的 open Issue，报告待集成，不直接关闭；自动挑选仍跳过这种异常态，用户可显式要求集成。
