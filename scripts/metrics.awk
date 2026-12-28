@@ -120,5 +120,6 @@ function inventory(    k,t) {
 END {
     if (fatal) exit 2
     prepare()
+    facts()
     inventory()
 }
