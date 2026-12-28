@@ -104,7 +104,7 @@ Commands:
   git-ops.sh issue priority <num> <p0|p1|p2|p3|none>    设置优先级；none 仅显式 PM 清空并回读
   git-ops.sh issue status <num> <riper-*|none>          切换状态；none 仅显式角色清其有权状态
   git-ops.sh issue retry <num> <incr|get|reset>    重试计数持久化（排他 riper-retry-K；incr 仅 QA 可用）
-  git-ops.sh issue claim <num> <claim|release|get> 认领互斥（非排他 riper-claimed；claim 写标签+审计评论，已认领则拒绝抢占）
+  git-ops.sh issue claim <num> <claim|release|get> 认领互斥，已认领拒绝抢占。保存 claim_ref，释放时经 ILOOP_CLAIM_REF 传回
   git-ops.sh issue label <num> add <label>         添加自由标签（上下文召回用）
   git-ops.sh issue label <num> remove <label>      移除自由标签
   git-ops.sh labels init                            初始化标签体系（4 优先级 + 7 状态 + 3 重试 + 1 认领，幂等）
@@ -1314,10 +1314,31 @@ raw_issue_labels() {
   esac
 }
 
-# tea 详情没有内置 jq。只投影顶层 labels 数组，跳过 author 等其他对象；
-# 必须读完整个响应，不能把半截 JSON、缺字段或其他对象中的 name 当成标签。
-tea_set_labels() {
-  LC_ALL=C awk '
+# tea 无内置 jq。共用完整 JSON 读取，按需投影标签、评论计数或独立评论。
+# 不从嵌套的 author 等对象取标签或审计字段。
+tea_project() {
+  LC_ALL=C awk -v projection="$1" -v issue="${2:-}" '
+    # The comment projection shares the strict JSON reader, not the human
+    # table renderer. Only structural fields and complete bodies count.
+    function scalar(k,v) {
+      if (k=="body") {body=v; return}
+      if (v !~ /^(0|[1-9][0-9]*)$/) exit 1
+      if (k=="id") id=v
+      if (k=="index") number=v
+      if (k=="comments") total=v
+    }
+    function emit_note(    n,i,lines) {
+      if (id !~ /^[1-9][0-9]*$/ || !("body" in fields)) exit 1
+      print "C" id
+      # A literal backslash cannot start a structural newline. Leave
+      # unrelated escape sequences opaque. Noncanonical audits never match.
+      gsub(/\\\\/, "\\\\x5c", body)
+      gsub(/\\r\\n|\\n/, "\n", body)
+      n=split(body, lines, "\n")
+      for (i=1;i<=n;i++) print "B" lines[i]
+      for (i in fields) delete fields[i]
+      id=body=""
+    }
     function take(c) {
       sub(/^[ \t\r\n]+/, "", rest)
       if (substr(rest,1,1) != c) return 0
@@ -1333,6 +1354,8 @@ tea_set_labels() {
       if (depth > 64) exit 1
       obj=take("{")
       if (obj || take("[")) {
+        if (kind=="notes" && obj || (kind=="note" || kind=="meta") && !obj) exit 1
+        if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") exit 1
         if ((kind=="issue" || kind=="label") && !obj || kind=="labels" && obj) exit 1
         end=obj ? "}" : "]"
         if (!take(end)) {
@@ -1344,27 +1367,43 @@ tea_set_labels() {
               if (kind=="issue" && key=="labels") child="labels"
               if (kind=="label" && key=="name") child="name"
               if (child!="" && ++seen>1) exit 1
+              if (kind=="meta" && (key=="index" || key=="comments") ||
+                  kind=="note" && (key=="id" || key=="body")) {
+                if (fields[key]++) exit 1
+                child=key
+              }
             } else if (kind=="labels") child="label"
+              else if (kind=="notes") child="note"
             value(child, depth+1)
           } while (take(","))
           if (!take(end)) exit 1
         }
+        if (kind=="note") emit_note()
+        if (kind=="meta") {
+          if (number!=issue || !("comments" in fields)) exit 1
+          print "N" total
+        }
         if (kind=="name" || (kind=="issue" || kind=="label") && !seen) exit 1
       } else if (substr(rest,1,1)=="\"") {
         if (kind=="issue" || kind=="labels") exit 1
+        if (kind=="meta" || kind=="notes" || kind=="note") exit 1
         name=str()
+        if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") scalar(kind,name)
         if (kind=="label" || kind=="name") {
           # Managed names are plain ASCII. Never guess an escaped spelling.
           if (name=="" || name ~ /\\/) exit 1
           print name
         }
+      } else if (kind=="comments" || kind=="index" || kind=="id") {
+        if (!match(rest,/^[0-9]+/)) exit 1
+        scalar(kind,substr(rest,1,RLENGTH)); rest=substr(rest,RLENGTH+1)
       } else {
         if (kind!="" || !match(rest,/^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)) exit 1
         rest=substr(rest,RLENGTH+1)
       }
     }
     { rest=rest $0 "\n" }
-    END { value("issue",0); if (rest !~ /^[ \t\r\n]*$/) exit 1 }
+    END { value(projection,0); if (rest !~ /^[ \t\r\n]*$/) exit 1 }
   '
 }
 
@@ -1396,7 +1435,7 @@ read_set_labels() {
       ;;
     tea)
       if out="$(tea_cmd issues "$num" --output json --fields labels 2>&1)"; then
-        tea_set_labels <<< "$out"
+        tea_project issue <<< "$out"
         return
       fi
       [[ "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]] || return 1
@@ -1829,7 +1868,7 @@ claim_audit_body() {
     branch="riper/$num"
   fi
   printf '%s\n' "RIPER ${verb}：Issue #$num" "" \
-    "- 动作：$action" "- 时间戳（UTC）：$ts" "- 分支：$branch"
+    "- 动作：$action" "- 时间戳（UTC）：$ts" "- 分支：$branch" "- 认领号：${3:-unknown}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1848,13 +1887,17 @@ claim_audit_write() {
   else
     _iloop_evt_mark failed unknown audit-failed unknown
   fi
-  local body rc=0
-  body="$(claim_audit_body "$1" "$2")" || return 1
+  local body rc=0 ref
+  body="$(claim_audit_body "$1" "$2" "$4")" || return 1
   # Providers can echo the request, URL or credentials on either stream.
   (cmd_issue_comment "$2" "$body") >/dev/null 2>&1 || rc=$?
   if [[ "$rc" != 0 ]]; then
     log_error "Issue #$2 审计评论回执未确认（退出码 ${rc}）。请用 issue get $2 --strict 核对标签与评论，勿直接重发。"
     return "$rc"
+  fi
+  if [[ "$1" == claim ]]; then
+    ref="$(claim_reference "$2" "$4" "$body" 2>/dev/null)" || ref=unknown
+    printf 'claim_ref=%s\n' "$ref"
   fi
   if [[ "$3" == 0 ]]; then
     _iloop_evt_mark success unknown audited remote-write
@@ -1864,7 +1907,9 @@ claim_audit_write() {
 }
 
 cmd_issue_claim() {
-  local num="$1" action="$2"
+  local num="$1" action="$2" token=unknown hex ref
+  local helper
+  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claim-receipt.sh"
 
   [[ "$num" =~ ^[1-9][0-9]*$ ]] || { log_error "认领仅接受正整数 Issue 编号。"; return 1; }
   # 读当前是否已认领（大小写不敏感命中 riper-claimed）
@@ -1899,13 +1944,15 @@ cmd_issue_claim() {
         log_error "陈旧认领的处置权属于用户；确认无主后再由人工执行 release。"
         exit 1
       fi
+      source "$helper"
+      if hex="$(_iloop_evt_rand_hex)"; then token="c-$hex"; fi
       local add_rc=0
       raw_label_add "$num" riper-claimed verified-set >/dev/null 2>&1 || add_rc=$?
       if [[ "$add_rc" != 0 ]]; then
         log_error "Issue #$num 认领标签调用失败（退出码 ${add_rc}），未发审计评论。请先严格回读，勿盲重试。"
         return "$add_rc"
       fi
-      claim_audit_write claim "$num" 0
+      claim_audit_write claim "$num" 0 "$token"
       log_info "已认领 Issue #${num}（写入 riper-claimed 标签 + 审计评论）。"
       ;;
     release)
@@ -1917,8 +1964,22 @@ cmd_issue_claim() {
         log_info "Issue #${num} 未被认领，无需释放（幂等）。"
         return 0
       fi
+      # A supplied binding is a constraint. Never drop it and silently
+      # release a different claim. A separately authorized legacy release
+      # without a binding carries no inferred attribution.
+      if [[ -n "${ILOOP_CLAIM_REF:-}" ]]; then
+        source "$helper"
+        if [[ "$ILOOP_CLAIM_REF" =~ ^v1:([1-9][0-9]*):(c-[0-9a-f]{32}):[a-f0-9]+$ && "${BASH_REMATCH[1]}" == "$num" ]]; then
+          token="${BASH_REMATCH[2]}"
+        fi
+        if ! ref="$(claim_reference "$num" "$token" 2>/dev/null)" || [[ "$ref" != "$ILOOP_CLAIM_REF" ]]; then
+          _iloop_evt_mark failed unknown association-unknown none
+          log_error "Issue #${num} 认领关联未知，未移除标签。请核对本票的原始回执、完整评论和释放权限。"
+          return 1
+        fi
+      fi
       raw_label_remove "$num" riper-claimed >/dev/null 2>&1
-      claim_audit_write release "$num" "$remove_failed"
+      claim_audit_write release "$num" "$remove_failed" "$token"
       log_info "已释放 Issue #${num} 的认领（移除 riper-claimed 标签 + 释放评论）。"
       ;;
     *)
