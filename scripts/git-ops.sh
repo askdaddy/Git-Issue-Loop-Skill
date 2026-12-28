@@ -414,7 +414,7 @@ STATUS_LABELS="riper-research riper-innovation riper-plan riper-execute riper-re
 RETRY_LABELS="riper-retry-1 riper-retry-2 riper-retry-3"
 # 认领：多会话并行时标记 Issue 已被某会话认领（第四类，受管但**不排他**，计入内置标签）。
 # 与 retry 同构——把「谁认领了」落到 Issue 标签而非依赖 Agent 跨会话记忆；自动挑选跳过已认领项。
-# 仅经 issue claim <N> claim|release|get 操作（保证标签与审计评论同时落地），禁用 issue label 触碰。
+# 仅经 issue claim <N> claim|release|get 操作（标签和审计分步写入，结果分别核对），禁用 issue label 触碰。
 CLAIM_LABELS="riper-claimed"
 
 # 标签元数据：输出「颜色 描述」，颜色为 6 位 hex（不带 #），供 labels init 建标签时使用。
@@ -598,7 +598,7 @@ check_permission() {
         exit 1
       fi
       if is_claim_label "${value}"; then
-        log_error "标签 '${value}' 属认领族，请改用 'issue claim <num> claim|release|get' 子命令（保证标签与审计评论同时落地）。"
+        log_error "标签 '${value}' 属认领族，请改用 'issue claim <num> claim|release|get' 子命令（标签和审计分步写入，结果分别核对）。"
         exit 1
       fi
       ;;
@@ -1867,8 +1867,13 @@ claim_audit_body() {
      ref="$(git symbolic-ref -q HEAD 2>/dev/null)" && [[ "$ref" == "refs/heads/riper/$num" ]]; then
     branch="riper/$num"
   fi
+  case "$action:${4:-unknown}" in
+    claim:claimed|release:unclaimed) ;;
+    *) verb="${verb}（未确认）" ;;
+  esac
   printf '%s\n' "RIPER ${verb}：Issue #$num" "" \
-    "- 动作：$action" "- 时间戳（UTC）：$ts" "- 分支：$branch" "- 认领号：${3:-unknown}"
+    "- 动作：$action" "- 时间戳（UTC）：$ts" "- 分支：$branch" \
+    "- 认领号：${3:-unknown}" "- 标签：${4:-unknown}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1880,30 +1885,56 @@ claim_audit_body() {
 # 跨族安全：仅触碰 CLAIM_LABELS，绝不影响 p0~p3 / riper-* 状态 / riper-retry-*。
 # 尽力而为：读后写非原子，真·同时竞态可能双双通过检查；同机硬闸是 workspace 分支快失败。
 # ---------------------------------------------------------------------------
+# A successful label call, the observed label, and an audit receipt are
+# independent. A read failure is never an empty label set.
 claim_audit_write() {
-  # A zero exit from the label call is evidence for that step only.
-  if [[ "$3" == 0 ]]; then
-    _iloop_evt_mark partial unknown audit-failed remote-write
-  else
-    _iloop_evt_mark failed unknown audit-failed unknown
+  local action="$1" num="$2" failed="$3" token="$4"
+  local body rc=0 ref=unknown labels observed=unknown wanted=claimed label_step=调用返回成功
+  if [[ "$action" == release ]]; then wanted=unclaimed; fi
+  if [[ "$failed" != 0 ]]; then label_step=调用报错; fi
+  if labels="$(read_set_labels "$num" 2>/dev/null)"; then
+    observed=unclaimed
+    if grep -Fxiq riper-claimed <<< "$labels"; then observed=claimed; fi
+    _ILOOP_EVT_OBSERVED="$observed"
+    if [[ "$observed" == "$wanted" ]]; then
+      _ILOOP_EVT_VERIFICATION=confirmed
+    else
+      _ILOOP_EVT_VERIFICATION=mismatch
+    fi
   fi
-  local body rc=0 ref
-  body="$(claim_audit_body "$1" "$2" "$4")" || return 1
+  body="$(claim_audit_body "$action" "$num" "$token" "$observed")" || return 1
   # Providers can echo the request, URL or credentials on either stream.
-  (cmd_issue_comment "$2" "$body") >/dev/null 2>&1 || rc=$?
+  (cmd_issue_comment "$num" "$body") >/dev/null 2>&1 || rc=$?
   if [[ "$rc" != 0 ]]; then
-    log_error "Issue #$2 审计评论回执未确认（退出码 ${rc}）。请用 issue get $2 --strict 核对标签与评论，勿直接重发。"
+    if [[ "$failed" == 0 ]]; then
+      _iloop_evt_mark partial unknown audit-failed remote-write
+    else
+      _iloop_evt_mark failed unknown audit-failed unknown
+    fi
+    log_error "Issue #${num} $action 标签${label_step}，回读 ${observed}。审计评论回执未确认（退出码 ${rc}），可能已落地。请用 issue get $num --strict 核对标签与评论，勿直接重发。"
     return "$rc"
   fi
-  if [[ "$1" == claim ]]; then
-    ref="$(claim_reference "$2" "$4" "$body" 2>/dev/null)" || ref=unknown
+
+  if [[ "$action" == claim ]]; then
+    if [[ "$observed" == claimed ]]; then
+      ref="$(claim_reference "$num" "$token" "$body" 2>/dev/null)" || ref=unknown
+    fi
     printf 'claim_ref=%s\n' "$ref"
+    if [[ "$ref" == unknown ]]; then
+      log_info "认领引用未知。请用 issue get $num --strict 核对完整记录，不可据此推断归属。"
+    fi
   fi
-  if [[ "$3" == 0 ]]; then
-    _iloop_evt_mark success unknown audited remote-write
-  else
-    _iloop_evt_mark partial unknown removal-uncertain remote-write
+  if [[ "$observed" != "$wanted" || "$failed" != 0 ]]; then
+    if [[ "$action" == release ]]; then
+      _iloop_evt_mark partial unknown removal-uncertain remote-write
+    else
+      _iloop_evt_mark partial unknown claim-uncertain remote-write
+    fi
+    log_info "Issue #${num} $action 标签${label_step}，回读 ${observed}。审计评论调用返回成功，请用 issue get $num --strict 核对实际状态，勿自动重试。"
+    return 0
   fi
+  _iloop_evt_mark success unknown audited remote-write
+  log_info "Issue #${num} $action 标签回读确认 ${observed}，审计评论调用返回成功。"
 }
 
 cmd_issue_claim() {
@@ -1953,7 +1984,6 @@ cmd_issue_claim() {
         return "$add_rc"
       fi
       claim_audit_write claim "$num" 0 "$token"
-      log_info "已认领 Issue #${num}（写入 riper-claimed 标签 + 审计评论）。"
       ;;
     release)
       check_permission claim-write
@@ -1980,7 +2010,6 @@ cmd_issue_claim() {
       fi
       raw_label_remove "$num" riper-claimed >/dev/null 2>&1
       claim_audit_write release "$num" "$remove_failed" "$token"
-      log_info "已释放 Issue #${num} 的认领（移除 riper-claimed 标签 + 释放评论）。"
       ;;
     *)
       usage
