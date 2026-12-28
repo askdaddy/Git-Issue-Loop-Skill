@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Explicit read-only selection, or a pure offline reduction of stdin.
+set -euo pipefail
+export LC_ALL=C
+here="$(cd "$(dirname "$0")" && pwd)"
+usage() {
+  echo 'usage: metrics.sh select HOST/OWNER/REPO ISSUE... | report HOST/OWNER/REPO FROM TO ASOF < snapshot' >&2
+  exit 2
+}
+repo="${2:-}"
+[[ "$repo" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*/[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)+$ ]] || usage
+case "${1:-}" in
+  select)
+    [[ $# -ge 3 ]] || usage
+    shift 2
+    # One unambiguous fetch remote. Never display URLs, raw notes or CLI errors.
+    fail() { echo 'Cannot establish matching repository and issue evidence.' >&2; exit 1; }
+    unset GH_REPO GITLAB_REPO ILOOP_EVENTS_FD
+    [[ "$(git remote 2>/dev/null)" == origin ]] || fail
+    url="$(git remote get-url origin 2>/dev/null)" || fail
+    case "$url" in
+      git@*:*) remote="${url#git@}"; remote="${remote%%:*}/${remote#*:}" ;;
+      https://*) remote="${url#https://}" ;;
+      ssh://git@*) remote="${url#ssh://git@}" ;;
+      *) fail ;;
+    esac
+    remote="${remote%/}"
+    [[ "${remote%.git}" == "$repo" ]] || fail
+    for num in "$@"; do [[ "$num" =~ ^[1-9][0-9]*$ ]] || usage; done
+    printf 'snapshot v1 %s sample history\n' "$repo"
+    for num in "$@"; do
+      if ! rows="$(bash "$here/git-ops.sh" --role planner issue evidence "$num" </dev/null 2>/dev/null)"; then
+        printf 'ticket %s missing\n' "$num"
+      else
+        printf '%s\n' "$rows"
+      fi
+    done
+    ;;
+  report)
+    [[ $# == 5 ]] || usage
+    # Pass arguments as data, never awk source, file names or escape-bearing -v values.
+    result="$(REPO="$repo" START="$3" STOP="$4" ASOF="$5" \
+      awk -f "$here/metrics.awk" -f "$here/metrics-facts.awk" -f "$here/metrics-events.awk")" || exit 2
+    printf '%s\n' "$result" | sort
+    ;;
+  *) usage ;;
+esac

@@ -162,7 +162,7 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 - 无事务语义：事件只描述「这次受覆盖调用返回了什么」，不保证多步操作的原子性。
 - 秒级时钟：`duration_ms` 精度为 1000ms。
 - 进程被 SIGKILL 或宿主强杀时，EXIT trap 不执行，可能没有完成事件。
-- 不是审计日志，不能替代 Issue 评论、反馈流程或 QA 验收；不提供跨运行统计与看板。
+- 不是审计日志，不能替代 Issue 评论、反馈流程或 QA 验收；事件与重放本身不提供跨运行统计与看板。含 #115 的源码可另用[窗口统计](window-metrics.md)对独立证据做离线复算。
 
 ## B. 阶段摘要
 

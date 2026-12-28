@@ -73,6 +73,28 @@ task render 1 '# Resume'
 
 获准后用 `task --role developer issue summary 42 2 "$body"` 发布摘要，只传标题和正文。回执不明时用相同参数加 `--recover` 只读核对，冲突或读取不全时停止。平台限制与离线复测见[事件与摘要契约](references/runtime-output.md)。
 
+## 按窗口复算
+
+含 #115 的源码提供只读统计工具。在仓库根目录执行下面的离线样例。三个时间依次是含起点、不含终点、证据截止点，均带时区。
+
+```bash
+bash scripts/metrics.sh report example.org/team/project \
+  2026-12-01T10:00:00Z 2026-12-01T10:30:00Z 2026-12-01T10:40:00Z <<'DATA'
+snapshot v1 example.org/team/project sample fixture
+ticket 1 complete
+ticket 2 complete
+ticket 3 complete
+review 1 11 manual 2026-12-01T10:00:00Z 1 pass none
+review 2 21 manual 2026-12-01T10:05:00Z 1 fail 2026-12-01T10:20:00Z
+review 2 22 manual 2026-12-01T10:25:00Z 2 pass none
+review 3 31 manual 2026-12-01T10:20:00Z 1 unknown ?
+DATA
+```
+
+首过和返工各为 1/2，票 3 待核实。`unknown:no-reliable-ledger` 表示没有独立调用清单，单独重放收到的事件不能提供覆盖率分母。
+
+真实取证须在目标仓库内将 `bash /path/to/iloop/scripts/metrics.sh select example.org/team/project 1 2` 换为实际路径、origin 和获准读取的票号。显式保存输出，用 `issue get N --strict` 核对数字定位，补记事实与时间后再确认 QA 历史是否完整。保留 `history` 来源。用上例的 `report` 参数和 `< snapshot.txt` 离线复算。见[输入字段、分母和差异核对](references/window-metrics.md)。
+
 ## 认领、交接和释放
 
 当前源码为每次认领单独生成匿名编号。平台仍显示其自身的作者信息。用 `issue claim 42 get` 核对占用，已认领的工单应跳过。陈旧或有争议的认领交人工判断。
@@ -190,6 +212,7 @@ skill-manifest.json      机器可读的安装契约
 scripts/git-ops.sh       平台路由、Issue 操作与安全约束
 scripts/check-update.sh  对照远端最高稳定 tag 检查已安装 Skill 是否有更新
 scripts/feedback.sh      离线反馈草稿与全局纠错反馈队列
+scripts/metrics.sh        只读取证与按窗口离线复算
 scripts/run.sh            任务绑定、摘要渲染与事件去重
 scripts/claim-receipt.sh  认领回执与当前工单记录核对
 scripts/summary.sh        获授权的阶段摘要写回与核对

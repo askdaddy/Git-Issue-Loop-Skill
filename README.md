@@ -162,6 +162,28 @@ Only the subshell opens fd 3 and sets the switch. Expect two v2 events with one 
 
 Send authorized summaries with `task --role developer issue summary 42 2 "$body"`. Supply the title and text without a marker. If unsure of delivery, use the same arguments with `--recover` for read-only reconciliation. Stop on incomplete reads or conflicts. See the [event and summary contract](references/runtime-output.md) for platform limits and offline checks.
 
+## Recalculate a reporting window
+
+Source including #115 adds a read-only tool. Use the repository root for this offline example. The last timestamp is the evidence cutoff. Times include offsets and the window excludes its right endpoint.
+
+```bash
+bash scripts/metrics.sh report example.org/team/project \
+  2026-12-01T10:00:00Z 2026-12-01T10:30:00Z 2026-12-01T10:40:00Z <<'DATA'
+snapshot v1 example.org/team/project sample fixture
+ticket 1 complete
+ticket 2 complete
+ticket 3 complete
+review 1 11 manual 2026-12-01T10:00:00Z 1 pass none
+review 2 21 manual 2026-12-01T10:05:00Z 1 fail 2026-12-01T10:20:00Z
+review 2 22 manual 2026-12-01T10:25:00Z 2 pass none
+review 3 31 manual 2026-12-01T10:20:00Z 1 unknown ?
+DATA
+```
+
+Expect `first-pass` and `rework` of 1/2 each. Ticket 3 remains unknown. `unknown:no-reliable-ledger` means the example has no independent list of expected calls. Replaying events alone cannot supply it.
+
+For authorized real reads, run `bash /path/to/iloop/scripts/metrics.sh select example.org/team/project 1 2` in the target checkout. Replace the path, origin and issue numbers. Save stdout explicitly, inspect the numeric references with `issue get N --strict`, and add dated facts before marking QA history complete. Keep the `history` header. Use the same `report` arguments with `< snapshot.txt` to recalculate offline. See [input fields, denominators and comparison](references/window-metrics.md).
+
 ## Coordinate a claim
 
 The current source uses a fresh anonymous ID for each claim. The platform still shows its own author. Check `issue claim 42 get` for occupancy. Skip claimed issues and leave disputed or stale claims for human review.
@@ -350,6 +372,7 @@ skill-manifest.json      Machine-readable installation contract
 scripts/git-ops.sh       Platform routing, Issue operations, and safeguards
 scripts/check-update.sh  Compares the installed Skill against the highest stable tag
 scripts/feedback.sh      Offline drafts and the global correction-only feedback queue
+scripts/metrics.sh       Read-only evidence selection and offline window metrics
 scripts/run.sh           Task binding, local summary rendering and event replay
 scripts/claim-receipt.sh Task-scoped claim receipt verification
 scripts/summary.sh       Comment reconciliation for authorized summaries
