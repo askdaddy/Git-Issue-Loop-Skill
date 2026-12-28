@@ -63,7 +63,7 @@ $1=="ledger" {
     next
 }
 $1=="event" {
-    if (NF!=3 || !number($2)) invalid("event envelope")
+    if (NF!=3 || !number($2) || index($3,SUBSEP)) invalid("event envelope")
     payload[$2 SUBSEP $3]=1
     next
 }
@@ -121,5 +121,6 @@ END {
     if (fatal) exit 2
     prepare()
     facts()
+    coverage()
     inventory()
 }

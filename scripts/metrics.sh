@@ -40,7 +40,7 @@ case "${1:-}" in
     [[ $# == 5 ]] || usage
     # Pass arguments as data, never awk source, file names or escape-bearing -v values.
     result="$(REPO="$repo" START="$3" STOP="$4" ASOF="$5" \
-      awk -f "$here/metrics.awk" -f "$here/metrics-facts.awk")" || exit 2
+      awk -f "$here/metrics.awk" -f "$here/metrics-facts.awk" -f "$here/metrics-events.awk")" || exit 2
     printf '%s\n' "$result" | sort
     ;;
   *) usage ;;
