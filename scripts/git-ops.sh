@@ -640,44 +640,78 @@ check_permission() {
 # 子命令实现
 # ---------------------------------------------------------------------------
 
-# Keep glab's human table (including parentheses and relative dates) out of
-# the label parser. A nonempty fourth field marks even a known empty array.
-glab_issue_rows() {
-  local state="$1" flag="" out
-  case "$state" in closed) flag=--closed ;; all) flag=--all ;; esac
-  # Validate the whole batch before exposing any rows. Reduce labels while
-  # they are still individual JSON values: "area, p0" must not produce p0.
-  if out="$(glab issue list $flag --output json --jq '
+# A complete projection is count + rows + trailer. Use CLI-native --jq while
+# each label is still one JSON value. "-" marks a known array, "?" a row
+# with no reliable labels. Never drop a malformed retry suffix as unrelated.
+raw_issue_list() {
+  local state="$1" plat out query flag="" field=number
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  case "$plat" in
+    tea)
+      if out="$(tea_cmd issues --state "$state" --output json --fields index,title,state,labels 2>&1)"; then
+        tea_project list <<< "$out" || { log_error "tea Issue 列表不完整或格式异常。"; return 1; }
+        return
+      fi
+      if [[ ! "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]]; then
+        log_error "tea Issue 列表请求失败。"
+        return 1
+      fi
+      legacy_issue_rows "$state" tea_cmd issues --state "$state"
+      return
+      ;;
+    glab)
+      field=iid
+      case "$state" in closed) flag=--closed ;; all) flag=--all ;; esac
+      set -- glab issue list $flag --output json
+      ;;
+    gh) set -- gh issue list --state "$state" --limit 200 --json number,title,labels,state ;;
+    *) return 1 ;;
+  esac
+  query='
+    def names:
+      if type != "array" then "?" else
+        map(if type=="object" then .name else . end) |
+        if any(.[]; type!="string" or .=="" or test("[\u0000\r\n]")) then "?" else
+          (["-"] + map(ascii_downcase |
+            if startswith("riper-retry-") then gsub(","; "%2c")
+            else select(test("^(p[0-3]|riper-[a-z]+)$")) end)) | join(",")
+        end
+      end;
     if type != "array" then error("expected issues") else
-      "__ILOOP_LIST_OK__", (.[] |
-        if (.iid | type) != "number" or (.title | type) != "string" or .title == ""
-           or (.state != "opened" and .state != "closed" and .state != "open")
-           or (.labels | type) != "array" then error("invalid issue") else
-          [.iid, (if .state == "opened" then "open" else .state end), .title,
-           (["-"] + (.labels | map(
-             if type == "object" then .name else . end |
-             if type != "string" then error("invalid label") else ascii_downcase end |
-             select(test("^(p[0-3]|riper-([a-z]+|retry-[1-3]))$"))
-           )) | join(","))] | @tsv
-        end)
-    end' 2>&1)"; then
-    if [[ "${out%%$'\n'*}" != "__ILOOP_LIST_OK__" ]] ||
-       ! printf '%s\n' "$out" | awk -F '\t' 'NR>1 && (NF!=4 || $1 !~ /^[1-9][0-9]*$/ ||
-           $2 !~ /^(open|closed)$/ || $3=="" || $4=="") {exit 1}'; then
-      log_error "glab Issue 列表格式异常，停止读取。"
-      return 1
+      length, (.[] |
+        if (.'"$field"' | type) != "number" or (.title | type) != "string" then error("invalid issue") else
+          [.'"$field"', (if .state == "opened" then "open" else .state end), .title, (.labels | names)] | @tsv
+        end), "__ILOOP_LIST_OK__"
+    end'
+  if ! out="$("$@" --jq "$query" 2>&1)"; then
+    if [[ "$plat" == glab && "$out" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --(output|jq)($|[[:space:]]) ]]; then
+      legacy_issue_rows "$state" glab issue list $flag
+      return
     fi
-    printf '%s\n' "$out" | sed '1d'
-    return
-  fi
-  if ! printf '%s\n' "$out" | grep -Ei 'unknown flag: --(output|jq)([[:space:]]|$)' >/dev/null; then
-    log_error "glab Issue 列表请求或结构化读取失败，请检查授权、网络和返回字段。"
+    log_error "$plat Issue 列表请求或结构化读取失败。"
     return 1
   fi
+  if ! awk -F '\t' '
+    NR==1 {if ($0 !~ /^[0-9]+$/) exit 1; n=$0; next}
+    NR<=n+1 {
+      if (NF!=4 || $1 !~ /^[1-9][0-9]*$/ || seen[$1]++ ||
+          tolower($2) !~ /^(open|closed)$/ || $3=="" || $4 !~ /^([?]|-(,.+)?)$/) exit 1
+      print
+    }
+    END {if (NR!=n+2 || $0!="__ILOOP_LIST_OK__") exit 1}
+  ' <<< "$out"; then
+    log_error "$plat Issue 列表不完整或格式异常。"
+    return 1
+  fi
+}
 
-  log_info "glab 缺少结构化列表能力，标签筛选不可用，请用 issue get <N> --strict 补查。" >&2
-  # Legacy output can be either '#N  title' or a table. Drop extra columns.
-  glab issue list $flag | awk -v state="$state" '
+# Only an explicit lack of structured flags permits a no-label fallback.
+legacy_issue_rows() {
+  local state="$1"
+  shift
+  log_info "旧 CLI 缺少结构化列表能力，标签筛选不可用，请用 issue get <N> --strict 补查。" >&2
+  "$@" | awk -v state="$state" '
     /^Showing / || /^ID[[:space:]]+Title/ || /^No (open |closed )?issues/ || !NF {next}
     /^#[1-9][0-9]*[[:space:]]/ {
       id=substr($1,2); sub(/^#[0-9]+[[:space:]]+/,""); sub(/\t.*/,"")
@@ -687,41 +721,6 @@ glab_issue_rows() {
     }
     {exit 1}
   '
-}
-
-# 列出 Issue：输出机读中间格式，每行「编号<TAB>状态<TAB>标题<TAB>标签(逗号分隔)」
-# 用法：raw_issue_list <open|closed|all>
-raw_issue_list() {
-  local state="$1"
-  local __plat
-  __plat="$(detect_platform)" || exit 1
-  case "${__plat}" in
-    gh)
-      require_cli gh
-      # gh 内置 --jq，无需外部 jq（C7）；@tsv 保证四列以 TAB 分隔
-      gh issue list --state "${state}" --limit 200 \
-        --json number,title,labels,state \
-        --jq '.[] | [.number, .state, .title, ([.labels[].name] | join(","))] | @tsv'
-      ;;
-    glab)
-      require_cli glab
-      glab_issue_rows "$state"
-      ;;
-    tea)
-      require_cli tea
-      # tea 0.16+ 的默认/表格输出是框线表格（`│ 1 │ ... │`），旧正则要求 `#1 `
-      # 前缀，结果恒零匹配、列表误报为空（Issue #87）。改用机读 TSV：
-      #   index\ttitle\tstate\tlabels
-      # 空 labels 保留为空列，与 gh 的第四列语义一致（--status/--priority 仍不可筛选）。
-      tea_cmd issues --state "${state}" --output tsv \
-        --fields index,title,state,labels 2>/dev/null \
-        | sed -e '1d' \
-        | while IFS="$(printf '\t')" read -r n t st tags; do
-            [[ -z "${n}" ]] && continue
-            printf '%s\t%s\t%s\t%s\n' "${n}" "${st}" "${t}" "${tags}"
-          done
-      ;;
-  esac
 }
 
 # 列出 Issue：在 raw_issue_list 的四列 TAB 中间格式上做筛选 + 优先级排序 + 对齐输出。
@@ -760,59 +759,46 @@ cmd_issue_list() {
     return 0
   fi
 
-  # 旧 CLI 降级时第四列为空，已确认的 glab 空数组仍可用于筛选。
-  local labels_avail=0 _n _s _t _l
-  while IFS="$(printf '\t')" read -r _n _s _t _l; do
-    [[ -n "${_l}" ]] && { labels_avail=1; break; }
-  done <<EOF_RAW
-${raw}
-EOF_RAW
-  if [[ "${labels_avail}" -eq 0 ]]; then
-    log_debug "本平台列表输出不含标签列（C2 降级）：优先级/状态显示为 (无)，标签类筛选不可用。" >&2
-    if [[ -n "${want_status}" || -n "${want_prio}" ]]; then
-      log_error "本平台（glab/tea）列表不含标签列，--status / --priority 筛选不可用，已忽略该筛选。"
-    fi
+  # Only explicit legacy output omits the fourth column. A missing label
+  # field on a structured issue is "?" and cannot inherit any other row's data.
+  if [[ "${raw%%$'\n'*}" == *$'\t' && ( -n "$want_status" || -n "$want_prio" ) ]]; then
+    log_error "本平台（glab/tea）列表不含标签列，--status / --priority 筛选不可用，已忽略该筛选。"
     want_status=""; want_prio=""
   fi
 
   # 过滤 + 计算排序键 → 输出「key<TAB>num<TAB>prio<TAB>status<TAB>title」→ 排序 → 对齐表格
   {
-    local num st title labels tok prio disp key retry_k claimed row
-    while IFS="$(printf '\t')" read -r num st title labels; do
-      [[ -z "${num}" ]] && continue
-      prio=""; disp=""; retry_k=0; claimed=unclaimed
-      for tok in $(printf '%s' "${labels}" | tr ',' ' '); do
-        # 大小写不敏感：与 raw_label_ensure / 族清理的判定口径一致，
-        # 否则 RIPER-RETRY-2 这类变体会被静默当成「无重试」。
-        local tok_lc
-        tok_lc="$(printf '%s' "${tok}" | tr '[:upper:]' '[:lower:]')"
-        case "${tok_lc}" in
-          p0|p1|p2|p3)   [[ -z "${prio}" ]] && prio="${tok_lc}" ;;
-          # 两族仍不进状态列（否则污染 RIPER 状态），但在请求时收集为独立列。
-          riper-retry-*)  retry_k="${tok_lc#riper-retry-}" ;;
-          riper-claimed)  claimed=claimed ;;
-          riper-*)       if [[ -z "${disp}" ]] && is_status_label "$tok_lc"; then disp="$tok_lc"; fi ;;
-        esac
-      done
-      if [[ -n "${want_status}" ]]; then
-        case ",${labels}," in *",${want_status},"*) ;; *) continue ;; esac
+    local num st title labels tok prio disp key retry_k claimed
+    local -a names
+    while IFS=$'\t' read -r num st title labels; do
+      [[ -z "$num" ]] && continue
+      if [[ -n "$want_status" ]]; then
+        case ",$labels," in *",$want_status,"*) ;; *) continue ;; esac
       fi
-      if [[ -n "${want_prio}" ]]; then
-        case ",${labels}," in *",${want_prio},"*) ;; *) continue ;; esac
+      if [[ -n "$want_prio" ]]; then
+        case ",$labels," in *",$want_prio,"*) ;; *) continue ;; esac
       fi
-      [[ -z "${prio}" ]] && prio="(无)"
-      [[ -z "${disp}" ]] && disp="${st}"
-      case "${prio}" in p0) key=0 ;; p1) key=1 ;; p2) key=2 ;; p3) key=3 ;; *) key=4 ;; esac
-      # 内部固定输出七列（末两列恒为 retry / claim），输出端按请求取舍。
-      # 固定位置可避免空列在 IFS 折叠下错位。
-      # 标签列不可用（glab/tea 降级）时两列留空，绝不伪造 0 / unclaimed。
-      row="$(printf '%s\t%s\t%s\t%s\t%s' "${key}" "${num}" "${prio}" "${disp}" "${title}")"
-      if [[ "${labels_avail}" -eq 1 ]]; then
-        row="${row}$(printf '\t')${retry_k}$(printf '\t')${claimed}"
-      else
-        row="${row}$(printf '\t')$(printf '\t')"
-      fi
-      printf '%s\n' "${row}"
+      prio=""; disp=""
+      case "$labels" in
+        "") retry_k=""; claimed="" ;;
+        "?") retry_k=unknown; claimed=unknown ;;
+        *)
+          IFS=, read -r -a names <<< "$labels"
+          retry_classify "${names[@]}"
+          retry_k="$RETRY_STATE"; claimed=unclaimed
+          for tok in "${names[@]}"; do
+            case "$tok" in
+              p0|p1|p2|p3) [[ -z "$prio" ]] && prio="$tok" ;;
+              riper-claimed) claimed=claimed ;;
+              riper-*) if [[ -z "$disp" ]] && is_status_label "$tok"; then disp="$tok"; fi ;;
+            esac
+          done
+          ;;
+      esac
+      [[ -z "$prio" ]] && prio="(无)"
+      [[ -z "$disp" ]] && disp="$st"
+      case "$prio" in p0) key=0 ;; p1) key=1 ;; p2) key=2 ;; p3) key=3 ;; *) key=4 ;; esac
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$num" "$prio" "$disp" "$title" "$retry_k" "$claimed"
     done <<EOF_ROWS
 ${raw}
 EOF_ROWS
@@ -1340,6 +1326,24 @@ tea_project() {
       for (i in fields) delete fields[i]
       id=body=""
     }
+    # List projection uses only top-level row fields, never nested author
+    # names. Delimiters are escaped only after matching the complete name.
+    function list_name(v) {
+      if (v=="" || v ~ /\\/) {badlabels=1; return}
+      v=tolower(v)
+      if (v ~ /^(p[0-3]|riper-[a-z]+)$/ || v ~ /^riper-retry-/) {
+        gsub(/,/, "%2c", v)
+        tags=tags "," v
+      }
+    }
+    function emit_row(    i) {
+      if (number !~ /^[1-9][0-9]*$/ || rows[number]++ ||
+          state !~ /^(open|closed)$/ || title=="") exit 1
+      printf "%s\t%s\t%s\t%s\n", number, state, title, (badlabels || !("labels" in fields) ? "?" : "-" tags)
+      for (i in fields) delete fields[i]
+      title=state=number=tags=""
+      badlabels=0
+    }
     function take(c) {
       sub(/^[ \t\r\n]+/, "", rest)
       if (substr(rest,1,1) != c) return 0
@@ -1353,6 +1357,16 @@ tea_project() {
     }
     function value(kind, depth,    obj, end, key, child, seen, name) {
       if (depth > 64) exit 1
+      if (projection=="list") {
+        sub(/^[ \t\r\n]+/, "", rest)
+        if (kind=="list" && rest !~ /^\[/ || kind=="row" && rest !~ /^[{]/ ||
+            (kind=="title" || kind=="state") && rest !~ /^"/) exit 1
+        if (kind=="labels" && rest !~ /^\[/ || kind=="label" && rest !~ /^[{"]/ ||
+            kind=="name" && rest !~ /^"/) {
+          badlabels=1
+          kind=""
+        }
+      }
       obj=take("{")
       if (obj || take("[")) {
         if (kind=="notes" && obj || (kind=="note" || kind=="meta") && !obj) exit 1
@@ -1368,17 +1382,21 @@ tea_project() {
               if (kind=="issue" && key=="labels") child="labels"
               if (kind=="label" && key=="name") child="name"
               if (child!="" && ++seen>1) exit 1
-              if (kind=="meta" && (key=="index" || key=="comments") ||
+              if (kind=="row" && key ~ /^(index|title|state|labels)$/ ||
+                  kind=="meta" && (key=="index" || key=="comments") ||
                   kind=="note" && (key=="id" || key=="body")) {
                 if (fields[key]++) exit 1
                 child=key
               }
             } else if (kind=="labels") child="label"
               else if (kind=="notes") child="note"
+              else if (kind=="list") child="row"
             value(child, depth+1)
           } while (take(","))
           if (!take(end)) exit 1
         }
+        if (kind=="row") emit_row()
+        if (kind=="label" && projection=="list" && !seen) {badlabels=1; return}
         if (kind=="note") emit_note()
         if (kind=="meta") {
           if (number!=issue || !("comments" in fields)) exit 1
@@ -1389,8 +1407,11 @@ tea_project() {
         if (kind=="issue" || kind=="labels") exit 1
         if (kind=="meta" || kind=="notes" || kind=="note") exit 1
         name=str()
+        if (kind=="title") title=name
+        if (kind=="state") state=name
         if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") scalar(kind,name)
         if (kind=="label" || kind=="name") {
+          if (projection=="list") {list_name(name); return}
           # Managed names are plain ASCII. Never guess an escaped spelling.
           if (name=="" || name ~ /\\/) exit 1
           print name
