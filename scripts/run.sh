@@ -55,7 +55,15 @@ case "${1:-}" in
     elif hex="$(_iloop_evt_rand_hex)"; then
       run="r-$hex"
     fi
-    export ILOOP_CONTEXT="v2:$issue:$run:$previous"
+    # Preserve the explicit legacy override and non-Git callers. Generated
+    # Git contexts additionally bind to the local repository, including on
+    # resume. An invalid predecessor never supplies a previous run ID.
+    if [[ "$run" != unknown && ( "$mode" != start || -z "${ILOOP_RUN_ID:-}" ) ]] &&
+       repo="$(_iloop_repo_key)"; then
+      export ILOOP_CONTEXT="v3:$issue:$run:$previous:$repo"
+    else
+      export ILOOP_CONTEXT="v2:$issue:$run:$previous"
+    fi
     if [[ $# == 0 ]]; then printf '%s\n' "$ILOOP_CONTEXT"; exit 0; fi
     [[ $# -ge 2 && "$1" == -- ]] || usage
     shift
