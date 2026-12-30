@@ -213,6 +213,28 @@ def coverage():
     check(base+changed,"unknown:ambiguous-events")
     print("PASS Q4 F5 v1/v2 independent slots 3/4 -> 4/4, 0/4, orphan/conflict, capture missing")
 
+    # Exercise the real optional v2 extension. Denial must precede any CLI
+    # invocation. The slot measures call coverage, not remote mutations.
+    ledger=base+f"call 7 8 read {now()} v2 issue.close on\n"+captured+events[4]
+    invoke("bash","-c",'exec 3>"$ILOOP_FIXTURE_DIR/emitted"; exec bash "$@"',"qa",
+           run,"--context",ctx,"--role","developer","issue","close","7",
+           ILOOP_EVENTS_FD="3",reject=True)
+    raw=(d/"emitted").read_text()
+    extended=json.loads(raw)
+    extra=["write_exit_code","audit_exit_code","audit_verification","claim_ref_state"]
+    assert list(extended)[-4:]==extra and all(extended[k]=="unknown" for k in extra)
+    assert extended["result"]=="denied" and extended["side_effects"]=="none"
+    assert invoke("bash",run,"events",data=raw*2)==raw
+    def encoded(values):
+        return "event 8 "+json.dumps(values,separators=(",",":"))+"\n"
+    check(ledger+"event 8 "+raw,"5/5","invalid=0")
+    check(ledger+encoded({k:v for k,v in extended.items() if k not in extra}),"5/5","invalid=0")
+    for change in (dict(write_exit_code="0"),dict(audit_exit_code=256),
+                   dict(audit_verification="garbage"),dict(claim_ref_state="QA-PRIVATE"),
+                   dict(action="guard"),dict(other=0)):
+        check(ledger+encoded(dict(extended,**change)),"unknown:ambiguous-events","invalid=1")
+    print("PASS #121 mixed legacy and extended v2, denied before CLI, malformed extensions rejected")
+
 
 def boundaries():
     facts=header
