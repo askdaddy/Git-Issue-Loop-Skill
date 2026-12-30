@@ -1,6 +1,6 @@
 # 按时间窗口复算 iloop 指标
 
-适用于含 #115 的源码。旧版 v0.6.24 没有本入口。工具沿用 Bash、awk 和 sort。`select` 仅在指定仓库里读取指定工单，`report` 只读标准输入，输出到标准输出。两者都不自动保存历史。先跑 [中文样例](../README_CN.md#按窗口复算)或 [English example](../README.md#recalculate-a-reporting-window)。
+适用于含 #115 的源码。旧版 v0.6.24 没有本入口。工具沿用 Bash、awk 和 sort。`select` 仅在指定仓库里读取指定工单，`report` 只读标准输入，输出到标准输出。两者都不自动保存历史。先跑 [中文样例](../README_CN.md#按窗口复算)或 [English example](../README.md#recalculate-a-reporting-window)。含 #122 的独立派发记录使用[单任务报告](#host-report)，无需读取平台。
 
 ## 1. 获取可追溯的样本
 
@@ -69,7 +69,45 @@ call 1 1001 read 2026-12-01T10:12:00Z v2 guard on
 
 **区分事件覆盖与远端写入核验**。上例的 `guard` 属于事件覆盖分母。单独复查 #121 时，按独立调用记录筛出实际发起的关票、普通评论、认领、释放、推送与创建 PR，每次顶层写入计一次。排除本地检查、列表与详情、权限拒绝、无写入的幂等返回及内部回读。审计评论不重复计数。保留丢回执和读失败样本，分别列出 `confirmed / mismatch / unknown` 和缺失事件。该比率需单独复核，不能套用 `coverage call`。
 
-## 5. 复算、差异与排障
+<a id="host-report"></a>
+## 5. 单任务宿主报告
+
+从[宿主接入](runtime-output.md#host-dispatch)开始，按[中文示例](../README_CN.md#核对宿主派发)或[英文示例](../README.md#check-host-dispatch)运行。要保留可复算的输入，用下列命令替换示例子 shell 中最后的管道。实际使用时选择仓库外的新私有文件，保留文件位置和三个时间参数。
+
+```bash
+file="$private/host.txt"
+asof=$to
+(umask 077 && set -C && bash scripts/host.sh snapshot "$dir" > "$file") &&
+  bash scripts/metrics.sh host-report "$from" "$to" "$asof" < "$file"
+```
+
+窗口和截止沿用第 3 节。以派发时间入窗，终态可晚于窗口，最迟为截止秒。每份导出只含一个任务，可跨恢复。不要拼接任务、复制目录中的绑定文件，或把导出追加到 `snapshot v1`。旧 `report` 依赖清单声明，不能补证标准入口和运行归属。
+
+|空格分隔的记录|含义|
+|---|---|
+|`host v1 SCOPE TASK ISSUE COUNT`|首行。仓库范围与任务分别为 `s-`、`t-` 加 32 位小写十六进制。COUNT 是独立分配的末序号，从未派发为 0|
+|`dispatch SLOT TIME ENTRY VERSION ISSUE ACTION ROLE MODE RUN PREV`|启动前分配 SLOT，范围 1 到 COUNT。UTC 时间、实际入口、事件版本、票号、规范动作、角色、采集意图 `on/off` 和预期运行与前序|
+|`started SLOT SCOPE TASK ISSUE`|启动时记录的范围、任务与票号|
+|`finish SLOT STATUS CHANNEL`|`completed` 或 `interrupted`，捕获为 `reliable`、`failed` 或 `off`。完成不保证业务成功|
+|`receipt SLOT VERSION ISSUE ACTION ROLE RUN PREV EVENT_ID TIME`|从终态提取的受限字段。这里的 receipt 与认领引用无关。事件号只去重，不能生成派发记录|
+
+|报告行|分子 / 分母|
+|---|---|
+|`entry`|经 `standard` 的调用 / 已证实启动的窗内顶层调用。分母包含 `inherited` 和 `direct`，与事件版本无关|
+|`enabled`|开启采集的受支持调用 / 按[各版本契约](runtime-output.md#v2-终态)支持的调用。关闭仍计入分母|
+|`delivery`|同槽匹配终态 / 已启用且受支持的调用。每槽至多一次，核对版本、票号、动作与时间|
+|`attribution`|送达且仓库范围、任务、票号、角色、运行与前序正确 / 应发的全部 v2 调用。缺终态仍计分母。v1 单列 `unbound-v1`|
+
+先查 `01 host`，再用 `30 slot` 核对 `02 rate`。各异常计数可能重叠。连续缺槽以 `gap-start` 标出起点。
+
+- `missing-dispatch` 检查序号缺口，`not-started` 检查窗内启动证据。范围缺失、越界或启动不可证时，`observed` 只列可见计数，四项分母未知。`outside` 为窗外调用。
+- `unsupported` 是已知不支持。`unknown-action` 保留入口计数，影响启用分母，开启时还影响送达及适用的归属分母。`off` 仅说明采集关闭。分母为零显示 `unknown:no-eligible-calls`。
+- `missing-receipt` 或 `after-cutoff` 且捕获可靠才按未命中处理。中断、未完成、捕获失败或冲突导致的 `unknown:unreliable-evidence`、孤立终态导致的 `unknown:orphan` 均须检查逐槽证据。相同记录不重复计数，同一事件号跨槽冲突。禁止补发业务操作。
+- 送达和归属独立。15 次 v2 应发若全部收到但缺少或错用运行号，送达为 15/15，归属为 0/15。查 `missing-run`、`wrong-run`、`wrong-previous` 等，首轮预期无前序时允许两端均为 `unknown`。
+
+范围仅限本次接入。绕过派发器或连同范围边界一并遗失的调用无法追溯。真实宿主试点、隔离模拟、未接入的历史分别报告，不能从局部满分推断其他任务、全部宿主或 #112–#115 的实际覆盖率。
+
+## 6. 复算、差异与排障
 
 固定仓库、范围、版本和截止点，将输出保存在操作者选定的位置，用 `diff -u before.txt after.txt` 比较。只改一条事实，再从明细定位到汇总。相同证据乱序后应无差异。窗口错误、错仓、冲突键和非法日期应修复源数据后再算，非零退出时丢弃输出。`partial` 先查首轮及缺页，`unknown-pair` 查两端凭据，`ambiguous-events` 核对独立槽位和重复 ID。禁止自动补写或重试业务操作。
 

@@ -132,11 +132,14 @@ def lifecycle(tmp):
         return cp.stdout.strip()
 
     ctx = local("start", "7")
+    assert ctx.startswith("v3:7:") and len(ctx.split(":")) == 5
     resume = local("resume", "7", ctx)
     assert resume.split(":")[2] != ctx.split(":")[2] == resume.split(":")[3]
     assert "previous_run_id="+ctx.split(":")[2] in local("--context", resume, "render", "1", "Resume")
-    assert local("resume", "7", secret).endswith(":unknown")
-    assert local("resume", "8", ctx).endswith(":unknown")
+    assert local("resume", "7", secret).split(":")[3] == "unknown"
+    assert local("resume", "8", ctx).split(":")[3] == "unknown"
+    legacy = "v2:7:"+ident+":unknown"
+    assert "run_id="+ident in local("--context", legacy, "render", "1", "Resume")
     assert local("start", "7", extra={"ILOOP_RUN_ID": ident}) == "v2:7:"+ident+":unknown"
     assert local("start", "7", extra={"ILOOP_RUN_ID": secret}) == "v2:7:unknown:unknown"
     (d / "od").write_text("#!/bin/sh\nexit 3\n")
@@ -392,7 +395,7 @@ def matrix(d, tool, check_writes=False):
             if args[1] in ("claim", "retry"):
                 action += "."+args[3]
             assert row["role"] == role and row["action"] == action, evidence
-            _, ticket, bound, _ = context.split(":")
+            ticket, bound = context.split(":")[1:3]
             expected_id = bound if ticket in ("7", "unknown") else "unknown"
             assert row["schema"] == "iloop.runtime.v2" and row["run_id"] == expected_id, evidence
             for key, value in expected.items():

@@ -42,13 +42,32 @@ _ILOOP_EVT_AUDIT_RC=unknown
 _ILOOP_EVT_AUDIT=unknown
 _ILOOP_EVT_REF=unknown
 
-# Presence selects v2 even when the carrier is malformed. Only validated
+# Local binding only. Linked worktrees share a common directory, independent
+# clones do not. Never put this fingerprint (or its inputs) in an event.
+_iloop_repo_key() {
+  local common origin key
+  common="$(git rev-parse --git-common-dir)" || return 1
+  common="$(CDPATH= cd -P -- "$common" && pwd -P)" || return 1
+  origin="$(git remote get-url --all origin)" || origin=""
+  key="$(printf '%s\0%s' "$common" "$origin" | git hash-object --stdin)" || return 1
+  [[ "$key" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  printf '%s\n' "$key"
+} 2>/dev/null
+
+# Carrier revision and event schema are independent. Only validated
 # components can be used for correlation. This is not an authorization token.
 _iloop_context() {
+  local value="$1" repo
   _ILOOP_CTX_ISSUE=unknown
   _ILOOP_CTX_RUN=unknown
   _ILOOP_CTX_PREV=unknown
-  if [[ "$1" =~ ^v2:([1-9][0-9]*|unknown):(r-[0-9a-f]{32}|unknown):(r-[0-9a-f]{32}|unknown)$ ]]; then
+  if [[ "$value" == v3:* ]]; then
+    repo="$(_iloop_repo_key)" || return 0
+    [[ "${value##*:}" == "$repo" ]] || return 0
+    value="${value%:*}"
+    value="v2:${value#v3:}"
+  fi
+  if [[ "$value" =~ ^v2:([1-9][0-9]*|unknown):(r-[0-9a-f]{32}|unknown):(r-[0-9a-f]{32}|unknown)$ ]]; then
     _ILOOP_CTX_ISSUE="${BASH_REMATCH[1]}"
     _ILOOP_CTX_RUN="${BASH_REMATCH[2]}"
     _ILOOP_CTX_PREV="${BASH_REMATCH[3]}"

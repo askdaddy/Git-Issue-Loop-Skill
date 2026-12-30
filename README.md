@@ -162,6 +162,34 @@ Only the subshell opens fd 3 and sets the switch. Expect two v2 events with one 
 
 Send authorized summaries with `task --role developer issue summary 42 2 "$body"`. Supply the title and text without a marker. If unsure of delivery, use the same arguments with `--recover` for read-only reconciliation. Stop on incomplete reads or conflicts. See the [event and summary contract](references/runtime-output.md) for platform limits and offline checks.
 
+## Check host dispatch
+
+Builds with #122 can record dispatches in a private directory outside Git. This Bash example runs four local checks on a clean `riper/42` branch. It keeps the task directory in temporary storage and sends nothing to the platform. Use absolute script paths from another project.
+
+```bash
+(
+  set -euo pipefail
+  unset ILOOP_RUN_ID ILOOP_CONTEXT ILOOP_EVENTS_FD
+  private=$(mktemp -d "${TMPDIR:-/tmp}/iloop.XXXXXXXX")
+  dir="$private/task"
+  from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ctx=$(bash scripts/host.sh start "$dir" 42)
+  bash scripts/host.sh call "$dir" "$ctx" --capture standard --role developer guard developer 42
+  bash scripts/host.sh call "$dir" "$ctx" --capture inherited --role reviewer guard reviewer 42
+  bash scripts/host.sh call "$dir" "$ctx" --capture direct --role reviewer guard reviewer 42
+  ctx=$(bash scripts/host.sh resume "$dir" 42 "$ctx")
+  bash scripts/host.sh call "$dir" "$ctx" standard --role reviewer guard reviewer 42
+  sleep 1
+  to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  bash scripts/host.sh snapshot "$dir" |
+    bash scripts/metrics.sh host-report "$from" "$to" "$to"
+)
+```
+
+Expect `entry 2/4`, `enabled 3/4`, `delivery 3/3` and `attribution 2/2`. Only `standard` uses `run.sh`. The inherited call also emits v2. The direct v1 call lacks task attribution. Resume rotates the run ID. The last call omits `--capture` and still counts as a dispatch. The one-second wait puts it inside the half-open window.
+
+Keep the directory and current handle together across shells and roles. Verify real pauses before resuming. Give parallel tasks separate directories. To stop recording, return to the plain entry above with capture disabled. These results cover only the enrolled task. See [host setup and recovery](references/runtime-output.md#host-dispatch) and [snapshot and denominators](references/window-metrics.md#host-report).
+
 ## Reconcile a write
 
 In builds with #121, close, comment, claim, release, push and PR creation each verify the result even with event capture off. In v2, compare `write_exit_code` with `verification` and the final `exit_code`. For instance, a close can return 11 with `confirmed` if the issue closed before the response was lost. An unchanged open issue after a zero return gives `mismatch` and a nonzero final exit. Incomplete evidence gives `unknown`.
@@ -394,6 +422,7 @@ scripts/git-ops.sh       Platform routing, Issue operations, and safeguards
 scripts/check-update.sh  Compares the installed Skill against the highest stable tag
 scripts/feedback.sh      Offline drafts and the global correction-only feedback queue
 scripts/metrics.sh       Read-only evidence selection and offline window metrics
+scripts/host.sh          Optional per-task dispatch records and snapshot export
 scripts/run.sh           Task binding, local summary rendering and event replay
 scripts/claim-receipt.sh Task-scoped claim receipt verification
 scripts/summary.sh       Comment reconciliation for authorized summaries

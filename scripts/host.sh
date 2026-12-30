@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# Explicitly managed, local-only task. No discovery by issue, cwd or last run.
+set -euo pipefail
+here="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
+unset ILOOP_CONTEXT ILOOP_RUN_ID ILOOP_EVENTS_FD
+source "$here/runtime-events.sh"
+original_mask="$(umask)"
+umask 077
+
+usage() {
+  echo 'host.sh start DIR ISSUE | resume DIR ISSUE CONTEXT | snapshot DIR' >&2
+  echo 'host.sh call DIR CONTEXT [--capture] standard|direct|inherited --role ROLE COMMAND ...' >&2
+  exit 2
+}
+reject() {
+  echo 'Invalid or unavailable host task, repository, issue or run binding.' >&2
+  exit 2
+}
+
+# Only lock for binding changes and slot reservation, never across business I/O.
+# A stale lock needs inspection. Do not reclaim a possibly live reservation.
+lock() {
+  local i
+  [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || reject
+  for ((i=0; i<100; i++)); do
+    if mkdir "$dir/.lock" 2>/dev/null; then
+      trap 'rmdir "$dir/.lock" 2>/dev/null || :' EXIT
+      return
+    fi
+    sleep 0.05
+  done
+  reject
+}
+unlock() {
+  trap - EXIT
+  rmdir "$dir/.lock"
+}
+replace() {
+  printf '%s\n' "$2" > "$dir/.lock/next"
+  mv -f "$dir/.lock/next" "$dir/$1"
+}
+read_line() {
+  local extra
+  [[ -f "$1" && ! -L "$1" ]] || reject
+  {
+    IFS= read -r line || reject
+    if IFS= read -r extra || [[ -n "$extra" ]]; then reject; fi
+  } < "$1"
+}
+load_task() {
+  local header='^host v1 (s-[0-9a-f]{32}) (t-[0-9a-f]{32}) ([1-9][0-9]*) (0|[1-9][0-9]*)$'
+  read_line "$dir/host"
+  [[ "$line" =~ $header ]] || reject
+  scope="${BASH_REMATCH[1]}"; task="${BASH_REMATCH[2]}"
+  issue="${BASH_REMATCH[3]}"; count="${BASH_REMATCH[4]}"
+  [[ ${#count} -le 15 ]] || reject
+}
+check_context() {
+  _iloop_context "$1"
+  [[ "$1" == v3:* && "$_ILOOP_CTX_ISSUE" == "$issue" && "$_ILOOP_CTX_RUN" != unknown ]] || reject
+}
+bind_task() {
+  lock
+  load_task
+  read_line "$dir/context"
+  [[ "$line" == "$scope $task $1" ]] || reject
+  check_context "$1"
+}
+
+# Mirror git-ops argument positions, not its event emission. In particular
+# pr-view takes a PR number, while guard can omit the ticket altogether.
+classify() {
+  local target="$issue"
+  action=unknown
+  case "$1" in
+    guard) action=guard; target="${3-$issue}" ;;
+    doctor|platform) action="$1" ;;
+    issue)
+      case "${2:-}" in
+        list|create) action="issue.$2" ;;
+        get|evidence|summary|comment|label|priority|status|close|reopen)
+          action="issue.$2"; target="${3:-}" ;;
+        retry|claim)
+          target="${3:-}"
+          case "$2.${4:-}" in
+            retry.get|retry.incr|retry.reset|claim.get|claim.claim|claim.release)
+              action="issue.$2.$4" ;;
+          esac ;;
+      esac ;;
+    integration)
+      case "${2:-}" in
+        push|pr-list|pr-create|local) action="integration.$2"; target="${3:-}" ;;
+        pr-view|release-view|release-create) action="integration.$2" ;;
+      esac ;;
+    workspace|smoke|labels)
+      case "$1.${2:-}" in
+        workspace.start|workspace.finish) action="$1.$2"; target="${3:-}" ;;
+        smoke.read) action=smoke.read; target="${3-$issue}" ;;
+        workspace.status|smoke.sandbox|smoke.require-origin|labels.init) action="$1.$2" ;;
+      esac ;;
+  esac
+  [[ "$target" == "$issue" ]] || reject
+}
+
+filter_records() {
+  LC_ALL=C awk -v capture_slot="${1:-}" -f "$here/event-schema.awk" -f "$here/host-records.awk"
+}
+snapshot() {
+  local slot path file
+  [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || reject
+  load_task
+  printf '%s\n' "$line"
+  # Enumerate extant slots, including any outside an inconsistent high-water
+  # mark. The reducer checks gaps against the independently stored count.
+  for path in "$dir"/[1-9]*; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    slot="${path##*/}"
+    [[ "$slot" =~ ^[1-9][0-9]*$ && -d "$path" && ! -L "$path" ]] || reject
+    for file in dispatch started finish receipt; do
+      [[ -e "$path/$file" || -L "$path/$file" ]] || continue
+      [[ -f "$path/$file" && ! -L "$path/$file" ]] || reject
+      [[ "$file" == receipt && ! -s "$path/$file" ]] && continue
+      read_line "$path/$file"
+      [[ "$line" == "$file $slot "* ]] || reject
+      printf '%s\n' "$line"
+    done
+  done
+}
+
+[[ $# -ge 2 && -n "$2" ]] || usage
+mode="$1"; dir="$2"; shift 2
+case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+case "$mode" in
+  snapshot)
+    [[ $# == 0 ]] || usage
+    # Treat even our own files as untrusted. Never stream a partial export.
+    result="$(snapshot | filter_records)" || exit 2
+    printf '%s\n' "$result"
+    exit ;;
+  start|resume)
+    [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || usage
+    if [[ "$mode" == start ]]; then
+      [[ $# == 1 ]] || usage
+      issue="$1"
+      scope="s-$(_iloop_evt_rand_hex)" || reject
+      task="t-$(_iloop_evt_rand_hex)" || reject
+      prev=unknown
+      mkdir "$dir" 2>/dev/null || reject
+      lock
+      replace host "host v1 $scope $task $issue 0"
+    else
+      [[ $# == 2 ]] || usage
+      bind_task "$2"
+      [[ "$1" == "$issue" ]] || reject
+      prev="$_ILOOP_CTX_RUN"
+    fi
+    ctx="$(bash "$here/run.sh" "$mode" "$@")" || reject
+    check_context "$ctx"
+    [[ "$_ILOOP_CTX_PREV" == "$prev" && "$_ILOOP_CTX_RUN" != "$prev" ]] || reject
+    replace context "$scope $task $ctx"
+    unlock
+    printf '%s\n' "$ctx"
+    exit ;;
+  call)
+    [[ $# -ge 5 ]] || usage
+    ctx="$1"; shift
+    capture=off
+    if [[ "$1" == --capture ]]; then capture=on; shift; fi
+    [[ $# -ge 4 && "$2" == --role ]] || usage
+    entry="$1"; role="$3"; shift
+    case "$role" in planner|developer|reviewer) ;; *) usage ;; esac
+    version=v2
+    case "$entry" in
+      standard) command=(bash "$here/run.sh" --context "$ctx") ;;
+      inherited) command=(bash "$here/git-ops.sh"); export ILOOP_CONTEXT="$ctx" ;;
+      direct) command=(bash "$here/git-ops.sh"); version=v1 ;;
+      *) usage ;;
+    esac ;;
+  *) usage ;;
+esac
+
+bind_task "$ctx"
+classify "${@:3}"
+timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || reject
+n=$((count+1))
+slot="$dir/$n"
+replace host "host v1 $scope $task $issue $n"
+mkdir "$slot"
+printf 'dispatch %s %s %s %s %s %s %s %s %s %s\n' \
+  "$n" "$timestamp" "$entry" "$version" "$issue" "$action" "$role" \
+  "$capture" "$_ILOOP_CTX_RUN" "$_ILOOP_CTX_PREV" > "$slot/dispatch"
+unlock
+
+# The signal and capture paths never re-enter the business command.
+finish() {
+  (set -C; printf 'finish %s %s %s\n' "$n" "$1" "$2" > "$slot/finish") 2>/dev/null || :
+}
+interrupted() {
+  trap - HUP INT TERM
+  finish interrupted "$channel"
+  exit "$1"
+}
+receive() {
+  # An early parser failure must not close the pipe under the writer.
+  if (set -C; filter_records "$n" > "$slot/.receipt") &&
+     mv "$slot/.receipt" "$slot/receipt"; then
+    return 0
+  fi
+  cat >/dev/null
+  return 1
+}
+launch() {
+  # Startup evidence belongs to the business child, not the dispatch intent.
+  printf 'started %s %s %s %s\n' "$n" "$scope" "$task" "$issue" > "$slot/started" || exit 2
+  umask "$original_mask"
+  if [[ "$capture" == on ]]; then export ILOOP_EVENTS_FD=3; fi
+  exec "${command[@]}" "$@"
+}
+channel=off
+if [[ "$capture" == on ]]; then channel=failed; fi
+trap 'interrupted 129' HUP
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
+[[ -f "${command[1]}" && -r "${command[1]}" ]] || reject
+
+set +e
+if [[ "$capture" == on ]]; then
+  # fd 5 temporarily preserves stdout around the private pipe. stdin, stderr
+  # and the caller's private fd 4 are untouched in the business child.
+  {
+    launch "$@" 3>&1 1>&5 5>&- |
+      receive 2>/dev/null 4>&- 5>&-
+    statuses=("${PIPESTATUS[@]}")
+  } 5>&1
+  rc="${statuses[0]}"
+  if [[ "${statuses[1]}" == 0 ]]; then channel=reliable; fi
+else
+  (launch "$@") 3>&-
+  rc=$?
+fi
+if ((rc > 128)); then
+  finish interrupted "$channel"
+else
+  finish completed "$channel"
+fi
+exit "$rc"
