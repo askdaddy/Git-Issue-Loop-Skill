@@ -1896,7 +1896,7 @@ retry_verify_write() {
     rc=1
   fi
   _iloop_evt_mark "$result" unknown "$checkpoint" "$effects"
-  log_error "Issue #$num 重试操作停止 ($checkpoint, rc=$rc)，目标 $_ILOOP_EVT_TARGET，实读 $RETRY_STATE，核验 $_ILOOP_EVT_VERIFICATION。请核对原报告与标签，勿重放。"
+  log_error "Issue #$num 重试操作停止 ($checkpoint, rc=$rc)，目标 ${_ILOOP_EVT_TARGET}，实读 ${RETRY_STATE}，核验 ${_ILOOP_EVT_VERIFICATION}。请核对原报告与标签，勿重放。"
   return "$rc"
 }
 
@@ -1979,7 +1979,7 @@ cmd_issue_retry() {
   raw_label_add "$num" "riper-retry-$target" verified-set || rc=$?
   retry_verify_write "$num" add "$rc" "$cleaned" "$cur" || return $?
   _iloop_evt_mark success unknown incremented remote-write
-  log_info "重试计数已登记为 riper-retry-$target。"
+  log_info "重试计数已登记为 riper-retry-${target}。"
 }
 
 # ---------------------------------------------------------------------------
