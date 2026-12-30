@@ -7,7 +7,6 @@ function invalid(reason) {
     exit 2
 }
 function number(x) { return x ~ /^[1-9][0-9]*$/ }
-function token(x,p) { return length(x)==34 && substr(x,1,2)==p "-" && substr(x,3) ~ /^[0-9a-f]+$/ }
 function inside(t) { return t>=lo && t<hi }
 function earlier(a,b) { return a<b ? a : b }
 function later(a,b) { return a>b ? a : b }
@@ -119,6 +118,7 @@ function inventory(    k,t) {
 }
 END {
     if (fatal) exit 2
+    if (hostInput) exit
     prepare()
     facts()
     coverage()
