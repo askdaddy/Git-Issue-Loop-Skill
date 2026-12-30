@@ -10,9 +10,14 @@
 
 支持答疑/不采纳等按[接入处置](issue-intake.md#21-支持分诊与处置出口)结束，不套用下面研发 PASS→verified。外部贡献复用原 PR 或另交 riper/N 必须先记录维护者决定；现有原语不支持的贡献分支操作交维护者，不绕行、不自动重复交付。
 
+<a id="delivery-checks"></a>
 ## 交付证据与关联
 
-沿用本轮绑定调用 `integration push / pr-list / pr-create / pr-view`。只有已确认属于该 Issue 的 PR 才使用工单上下文，未关联贡献使用独立的 `unknown` 目标。v2 的 `pr` 是查看参数。`empty` 表示空输出，`rows` 可能包含表头或其他分支，尤其 tea 未按分支过滤。仍须人工检查分页、仓库和两端分支。创建 `returned` 后以实际 PR/MR 编号查看，`read` 表示拿到详情，须据内容核对远端 HEAD、目标和状态后才可裁决交付。回执不明先查重，不据一次 CLI 成功关票。见[运行契约](runtime-output.md)。
+沿用本轮绑定调用 `integration push / pr-list / pr-create / pr-view`，仅在已确认关联时绑定工单，其他贡献用 `unknown`。含 #121 的源码按[写后核验](runtime-output.md#write-recovery)分别保留写入原码、实际观察与最终退出码。失败即停，不重发。原码非零但目标已确认也须先核对本轮归属与后续变化。
+
+- **推送**　在本票工作区核对 `origin`。其 fetch 与 push 必须唯一、同仓，避免 `GH_REPO`、`GITLAB_REPO` 或其他 remote 干扰。写后用 `git ls-remote --exit-code origin refs/heads/riper/42` 复查完整引用（替换 42），与本地 HEAD 和 QA 报告 SHA 比对。目标不存在、名称或 SHA 不符均不能交付。远端不可读先停下，禁止重推。
+- **创建**　gh、glab 优先按同仓规范 URL 中的 PR/MR 编号读取详情。未取得编号时按 base/head 查所有状态，候选完整且唯一才再按号取详情。核对同仓、编号、开放状态、base、head 和 PR 本身的 head SHA。矛盾回执、错仓、多个候选、缺页或字段不足均停下。tea 0.16 的结构化字段缺 PR head SHA，回查后保留 `unknown`，需人工补证。不能用 `base-commit` 或普通分支 SHA 代替。
+- **恢复**　保留已知编号或可信 URL。无编号先用 `integration pr-list N [--base 分支]` 查重，再用 `integration pr-view PR编号` 复核。v2 `pr` 可能是查看参数或创建时取得的编号。旧版 `returned` 只表示命令成功。`empty` 仅说明输出为空，`rows` 可能含表头或其他分支，`read` 仅说明详情有返回。证据不完整保持暂停，禁止重新创建或关票。
 
 ## 文档与交付版本
 
@@ -32,11 +37,11 @@
 2. `./scripts/git-ops.sh --role reviewer integration push N`，只向 origin 的同名分支推送，无 force。
 3. `integration pr-list N [--base <branch>]` 查同 base/head 的 open/closed PR（tea 需人工核对 head/base）。输出最多 100 条；若达到上限或无法完整确认，停止报告去重未完成，不能直接 create。已有 PR 用 `integration pr-view PR编号` 回读；同名已关闭未合并需交回用户，不能盲目重建。用户可在官方 CLI 的人工流程完成分页，Agent 不绕过包装器。
 4. 无重复时用 `integration pr-create N "标题" 正文文件 [--base <branch>]`（gh/glab/tea）。正文描述问题、行为及验证，引用 Issue，避免 `Closes/Fixes/Resolves #N`，由 QA 独立关闭。
-5. 回读 PR URL、base/head、提交 SHA 和状态；若输出不充分或平台不可用停止，不假定创建失败或成功。若创建成功但写回失败，保留 PR URL 并先查询再恢复，避免重复。将证据评论回 Issue，随后 QA 关闭并释放认领。
+5. 复核 PR URL、base/head、提交 SHA 和状态，将交付证据写回 Issue 并核实评论。QA 关票后回读同仓同票已关闭，再用原引用释放认领，分别核实标签与释放评论。
 
 `--base <branch>` 用于集成分支不是远端默认分支的仓库（例如长期 `2026` 分支）。省略时保持默认分支行为。脚本要求 base 在 `origin` 上存在、通过 `git check-ref-format` 校验且不等于源分支 `riper/N`；读取失败或无法确认时 fail closed，不静默回退默认分支。`pr-list` 与 `pr-create` 必须使用同一个 `--base`；`workspace start N --base <ref>` 可让工作区与目标 base 对齐。传入 `origin/<branch>` 时按 `<branch>` 处理。
 
-PR 原语只负责单次平台操作；跨步骤去重、分页、SHA 回读、验收证据与关闭是 Agent 必须执行的协议，不宣称脚本自动认证了这些证据。PR 创建前脚本检查远端 head 等于本地已验收 HEAD；QA 必须核对该 HEAD 与报告一致，标签不是加密证明。
+PR 创建前脚本检查远端 head 等于本地 HEAD，写后核验本次目标。跨步骤查重、分页、验收提交与报告一致性及关闭仍由 QA 核实。
 默认**不自动合并**。不因为授权 /iloop 就得到合并或发布授权；没有 merge PR 子命令。
 
 ## 权限矩阵

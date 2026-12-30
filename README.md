@@ -162,6 +162,12 @@ Only the subshell opens fd 3 and sets the switch. Expect two v2 events with one 
 
 Send authorized summaries with `task --role developer issue summary 42 2 "$body"`. Supply the title and text without a marker. If unsure of delivery, use the same arguments with `--recover` for read-only reconciliation. Stop on incomplete reads or conflicts. See the [event and summary contract](references/runtime-output.md) for platform limits and offline checks.
 
+## Reconcile a write
+
+In builds with #121, close, comment, claim, release, push and PR creation each verify the result even with event capture off. In v2, compare `write_exit_code` with `verification` and the final `exit_code`. For instance, a close can return 11 with `confirmed` if the issue closed before the response was lost. An unchanged open issue after a zero return gives `mismatch` and a nonzero final exit. Incomplete evidence gives `unknown`.
+
+Stop on failure. Use `task --role reviewer issue get 42 --strict` to check the target and comments. Matching text alone cannot identify a comment. For a push, check the exact remote ref against the reviewed SHA. For a PR, use `integration pr-list` and `pr-view` to verify one matching repository, number, base, head and PR head SHA. Never replay the write. See [write recovery](references/runtime-output.md#write-recovery) and [delivery checks](references/integration.md#delivery-checks).
+
 ## Check QA retries
 
 In builds with #120, use the task binding above in the target checkout. Substitute the actual issue number and role.
@@ -203,22 +209,22 @@ For authorized real reads, run `bash /path/to/iloop/scripts/metrics.sh select ex
 
 The current source uses a fresh anonymous ID for each claim. The platform still shows its own author. Check `issue claim 42 get` for occupancy. Skip claimed issues and leave disputed or stale claims for human review.
 
-These examples write to the configured platform. Use an authorized task and replace 42 throughout. After starting the worktree, capture the receipt in Bash.
+In builds with #121, stop parsing stdout for receipts. The examples below **write to the platform**. Use them only in an authorized Bash workflow after starting the worktree. Reuse the `task` function above, change 42 and the role as needed, and keep tracing off. The redirection order connects private fd 4 to the capture pipe before discarding ordinary stdout. Keep fd 3 for events.
 
 ```bash
-out=$(bash scripts/git-ops.sh --role developer issue claim 42 claim) || exit 1
-printf '%s\n' "$out"
-ref=$(printf '%s\n' "$out" | sed -n 's/^claim_ref=//p')
-case "$ref" in v1:42:c-*) ;; *) exit 1 ;; esac
+set +x
+unset ref
+claim_rc=0
+ref=$(ILOOP_CLAIM_FD=4 task --role developer issue claim 42 claim 4>&1 >/dev/null) || claim_rc=$?
 ```
 
-Keep `ref` in the task context across shell changes, roles and resume. A run ID can change during a claim. After independently confirming permission to release, pass the original receipt back for that task.
+Keep `ref` private in the current task across shells, roles and resume. If `claim_rc` is nonzero or `ref` is missing, stop and inspect the issue. Preserve any receipt. The claim may already be active. Never claim again to retrieve a receipt. After independently confirming authority to release, pass the original receipt only to this call. Valid earlier v1 receipts still work.
 
 ```bash
-ILOOP_CLAIM_REF="${ref:?}" bash scripts/git-ops.sh --role reviewer issue claim 42 release
+ILOOP_CLAIM_REF="${ref:?}" task --role reviewer issue claim 42 release && unset ref
 ```
 
-Match the anonymous ID, issue and action in both comments. The receipt cannot grant permission. A stale or conflicting receipt stops removal. An unknown receipt, an uncertain result or a lost response calls for `issue get 42 --strict` before deciding what to do. Avoid copying historical personal data or retrying blindly. A separately authorized release of a legacy claim without a receipt records unknown linkage. See [receipt checks and recovery](references/runtime-output.md#claim-receipts).
+Check the label and each audit comment independently. Confirm the issue, action and anonymous ID. Missing receipts, conflicting records or partial history block automatic removal. Never rebuild a receipt from public comments. See [receipt checks and recovery](references/runtime-output.md#claim-receipts).
 
 ## Third-party Issue intake
 

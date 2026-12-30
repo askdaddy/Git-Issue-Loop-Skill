@@ -22,13 +22,36 @@
 | 动作 | 核验与 checkpoint |
 |---|---|
 | `issue.status` / `issue.priority` | target 为规范阶段、p0–p3 或 `none`。核验通过时 observed 与目标相同。实读不符报告可识别的单值、`none` 或 `conflict`。清理后添加失败与写后无法回读均不确认最终值 |
-| `issue.claim.get` / `issue.claim.claim` / `issue.claim.release` | 读取 `claimed` 或 `unclaimed`。重复认领 `already-claimed`，无需释放 `unchanged`。两步返回 `audited`，标签调用成功但审计失败为 `partial / audit-failed`，两步均失败为 `failed`。移除报错但审计返回为 `partial / removal-uncertain`，可伴随退出 0。内部评论不另发事件 |
+| `issue.claim.get` / `issue.claim.claim` / `issue.claim.release` | `observed` 与 `verification` 仅核对占用标签。重复认领 `already-claimed`，已无标签时释放为 `unchanged`。独立检查[审计和回执](#claim-receipts)，内部评论不另发事件 |
 | `issue.retry.get` / `issue.retry.incr` / `issue.retry.reset` | 成功读取为 `read`，写后确认目标为 `incremented` 或 `cleared`。历史记录中的 `returned` 只能说明命令返回。见[重试核验与恢复](#retry-recovery) |
-| `issue.close` / `integration.push` / `integration.pr-create` | 越权无写入，执行错误与角色拒绝分开。`returned` 只表示调用成功。`remote-write` 表示至少一个写步骤成功返回，不能推出远端最终状态 |
+| `issue.close` / `issue.comment` / `integration.push` / `integration.pr-create` | 原始写入成功且回读相符才报 `verified`。写后异常见 `write-checked`。旧版 `returned` 仅说明调用成功。越权无写入，执行错误与角色拒绝分开 |
 | `integration.pr-list` / `integration.pr-view` | `empty` 无输出，`rows` 有列表输出，`read` 详情有返回，`query-failed` 查询报错。`pr` 取查看参数，`issue` 仅取已绑定的明确关联，未知目标使用 `start unknown`。详情仍须按[集成契约](integration.md)核对编号、分支、SHA 和分页 |
 | `issue.summary` | 正整数 `node`。`published` 发布已回读，`recovered` 写入报错但回读确认，`reused` 已有唯一同文。`lookup-uncertain` 查重不确定，`receipt-uncertain` 写后未确认，均停止。事件不含正文和评论地址 |
 
 例如开发角色请求 `riper-review`，添加成功后读到空族，事件为 `partial / write-failed`，`target=riper-review`、`verification=mismatch`、`observed=none`。同样请求改成 `riper-blocked` 且回读失败，目标随之改变，后两项均为 `unknown`。开发角色关票则为 `denied / ROLE-001 / permission-denied / none`，无需调用平台。
+
+<a id="write-recovery"></a>
+### 写后核验与只读恢复
+
+含 #121 的源码对关票、普通评论、认领、释放、推送和创建 PR 执行写后核验。关闭采集或 fd 3 故障时同样生效。v2 仅为这六个动作按顺序追加以下字段。
+
+| 字段 | 含义 |
+|---|---|
+| `write_exit_code` | 主写入的原始 CLI 退出码，认领与释放为标签写入 |
+| `audit_exit_code` | 内部审计评论写入的原码。两个原码均为数字，未调用、不可得或不适用时为 `"unknown"` |
+| `audit_verification` | 独立回读审计评论的结果，与主操作 `verification` 同为 `confirmed`、`mismatch` 或 `unknown` |
+| `claim_ref_state` | `available` 已私下交出引用，`withheld` 未能交接，`matched` 已核对原引用，其他为 `unknown`。不含引用值 |
+
+`exit_code` 是包装器最终退出码。写入非零时保留原码，即便实际状态已符合也须暂停。原码 0 但不符或证据不足时退出非零。`confirmed` 仅证明当次读到目标状态，无法证明变更者。`mismatch` 有可信反证，`unknown` 缺可靠证据。不要从历史记录补造新字段。
+
+| 情况 | 核对方式 |
+|---|---|
+| 关票 | gh、glab、tea 核对完整仓库路径、编号和状态。tea 先只读探测 `issues close` 或 `issue close`，写后不改语法重试。原码 0 但实读开放为 `open / mismatch`，最终码 1。原码 11 但实读已关为 `closed / confirmed`、`partial`，最终码 11 |
+| 普通评论 | 要求同仓同票的规范 HTTPS 评论地址、可信 ID 和完整回读中的对应正文。gh、tea 识别 `#issuecomment-数字`，glab 识别 `#note_数字`。只见同文或缺少 ID 时不能确认。阶段摘要另按 `issue summary` 的唯一键及 `--recover` 恢复 |
+| 认领或释放 | [分别核对标签、审计与私有引用](#claim-receipts)。仅有标签不能证明审计已落地 |
+| 推送或创建 PR | [复查远端引用和 PR 证据](integration.md#delivery-checks)，禁止重推或再次创建 |
+
+失败后只读核对。沿用原任务和角色执行 `issue get N --strict`，确认同仓同票、实际状态与评论。命令成功不保证分页完整，缺页、并发变化或归属有歧义即停。保留原结果和本次独立观察，证据齐全后仅补缺失交接，不补写、不回滚。不要把读回的正文、凭据或私有引用复制到诊断或事件。
 
 ### 重放与离线复核
 
@@ -72,7 +95,7 @@
 <a id="claim-receipts"></a>
 ## 认领回执与故障恢复
 
-本节适用于含 #114 的源码。旧版评论可能包含个人信息，勿转抄或批量改写。新评论只记录本票、动作、UTC、安全分支表示、匿名认领号和写后标签观察。分支仅显示核实过的 `riper/本票编号`，无法确认时为 `unknown`。身份不采集，平台自带的作者信息仍可见。平台占用由 `riper-claimed` 判断。认领是尽力协调，跨机器读写仍可能竞态。
+匿名认领始于 #114，以下交接与写后核验适用于含 #121 的源码。旧版评论可能包含个人信息，勿转抄或批量改写。新评论只记录本票、动作、UTC、安全分支表示、匿名认领号和写后标签观察。分支仅显示核实过的 `riper/本票编号`，无法确认时为 `unknown`。平台仍显示作者，脚本不采集个人身份。平台占用由 `riper-claimed` 判断。认领是尽力协调，跨机器读写仍可能竞态。
 
 |标识|用途|生命周期|
 |---|---|---|
@@ -80,20 +103,19 @@
 |`c-` 开头的认领号|配对本票认领和释放评论|新认领新号，跨角色与暂停保持。随机源不可用时为未知，未知不能彼此配对|
 |`claim_ref`|宿主本地核对原回执|认领后读取当前工单的完整可见记录。核实成功才给出引用。释放后丢弃，不作为权限或身份凭证|
 
-操作见[双语入口中的 Bash 示例](../README_CN.md#认领交接和释放)。只传递原始命令返回的任务引用。它关联仓库、工单、匿名号、原评论 ID 和正文。校验值由 Git 本地计算，不写入对象库，不进入事件或评论。变更 remote、编辑认领记录或遗失引用都可能需要人工核对。禁止从公开评论重新构造回执。
+操作见[中文](../README_CN.md#认领交接和释放)和[英文](../README.md#coordinate-a-claim) Bash 示例。宿主须显式设置 `ILOOP_CLAIM_FD=4` 并给 fd 4 打开专用私有管道。不得指向终端、常规输出、诊断或事件通道。仅读取一行原始引用，停止匹配旧输出前缀。禁用命令跟踪，禁止打印、全局导出或写入仓库。授权释放时仅通过本次调用的 `ILOOP_CLAIM_REF` 传递原引用。它关联仓库、工单、匿名号、原评论 ID 和正文。校验值由 Git 本地计算，不写入对象库，不进入事件或评论。变更 remote、编辑认领记录或遗失引用都可能需要人工核对。禁止从公开评论重新构造回执。
 
-完整读回要求有可靠计数、独立正文和不重复的数字评论 ID。按 ID 核对未释放记录，存在冲突、已有更新释放或读不全时不猜。gh/glab 复用摘要的评论投影。tea 认领单独读取详情 index、comments 总数与 comments list 的 id、body。仅在结构化字段齐备、页内记录数与总数匹配时配对。当前单页请求上限为 100，实际字段或分页能力不足时引用为未知。此处不扩展 tea 的自动摘要发布能力。
+完整读回要求有可靠计数、独立正文和不重复的数字评论 ID。按 ID 核对未释放记录，存在冲突、已有更新释放或读不全时不猜。gh/glab 复用摘要的评论投影。tea 普通评论与审计单独读取详情 index、url、comments 总数与 comments list 的 id、body。仅在结构化字段齐备、页内记录数与总数匹配时配对。当前单页请求上限为 100，实际字段或分页能力不足时引用为未知。此处不扩展 tea 的自动摘要发布能力。
 
 |现象|如何处置|
 |---|---|
 |重复认领或他人持有|跳过，交人工确认，禁止抢占。未认领的释放不写入|
-|`claim_ref=unknown` 或原认领来自旧版|先严格核对标签和评论。需要单独授权才能无引用释放，评论中明确写未知。不要把 unknown 当引用|
-|提供的引用无法核对|`association-unknown`，在移除前停止。保留证据，禁止去掉保护重试|
-|标签添加失败|不发审计评论。先严格读取实际状态，不假定远端未写|
-|标签读取不符或未知|评论标题标记未确认。`claim-uncertain` 或 `removal-uncertain` 即使退出 0 也需核对。移除报错与回读结果分别判断|
-|评论失败或丢回执|`audit-failed` 保留评论退出码。先核对 `issue get N --strict` 的实际标签、当前匿名号及对应评论。可能已落地，禁止盲目补发、回滚或重新认领|
+|未接好私有通道或交接失败|即使标签和审计均已确认，`receipt-withheld` 仍为 `partial`，退出 1，须停止。保留认领现场，勿再写一次获取回执|
+|缺失、失效或冲突的引用，或审计缺页|已认领时在移除前以 `association-unknown` 停止，交人工核对。旧有效 v1 引用仍可校验，遗失时不能无引用自动释放|
+|标签写入失败、实读不符或未知|认领添加失败 `add-failed` 时不发评论。其余情况保留标签和审计各自原码。标签两次回读需一致且符合目标，`claim-uncertain` 或 `removal-uncertain` 均须停下核对|
+|审计拒绝或丢回执|`audit-failed` 表示评论调用非零，`audit-uncertain` 表示调用成功但未能证实。核对同票、动作、匿名号与实际记录。完整快照证实缺失为 `mismatch`，已写丢回执可为 `confirmed`，不完整保留 `unknown`。不得补发、回滚或重新认领|
 
-v2 的 `observed`、`verification` 描述标签回读。`audited` 表示标签步骤返回、回读符合及评论调用返回，不能据此认定引用一定可用。旧 v1 不增加事件。采集开关不控制上述读取。离线复核按[本地维护检查](../docs/README.md#本地维护检查)禁用真实写入，运行认领及 v2 回归，分别检查模拟 CLI 载荷、落地正文、失败诊断及事件。三端真实写入须另行授权。
+写入两步都失败时，最终码保留标签的原码。`matched` 只说明移除前已关联原认领，释放评论仍须独立核验。当前 `audited` 要求两次写入与核验均成功，认领已交接或释放已匹配。历史同名检查点不能证明引用可用。旧 v1 不增加事件。离线复核按[本地维护检查](../docs/README.md#本地维护检查)禁用真实写入，运行认领及 v2 回归，分别检查模拟 CLI 载荷、落地正文、失败诊断及事件。三端真实写入须另行授权。
 
 ## A. 结构化运行事件（iloop.runtime.v1）
 
@@ -142,7 +164,7 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 | `checkpoint` | string | 固定枚举，见下 |
 | `side_effects` | string | `none` / `unknown` / `label-cleanup-only` / `remote-write` |
 
-`checkpoint` 固定取以下值之一：`requested`、`permission-denied`、`family-cleaned`、`family-cleanup-failed`、`add-failed`、`write-failed`、`branch-mismatch`、`violations`、`clean`、`completed`。
+`checkpoint` 可取 `verified`、`write-checked`（含 #121 的普通评论）及以下既有值。`requested`、`permission-denied`、`family-cleaned`、`family-cleanup-failed`、`add-failed`、`write-failed`、`branch-mismatch`、`violations`、`clean`、`completed`。
 
 ### result 语义
 
@@ -160,7 +182,7 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 | `none` | 未发生远端写入（权限拒绝、guard、只读路径） |
 | `unknown` | 可能已发生远端写入，但当前证据不能确认；不得声称「没有写入」 |
 | `label-cleanup-only` | priority/status 仅确认同族清理步骤完成，添加调用失败。不能据此断定目标没有写入 |
-| `remote-write` | 受覆盖的远端写入调用返回成功 |
+| `remote-write` | 远端写调用成功或已观察到目标状态。分别核对原码和实读结果 |
 
 <a id="label-results"></a>
 ### 普通阶段和优先级设置的结果

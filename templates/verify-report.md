@@ -85,7 +85,8 @@
 - 计划版本、已验证 SHA、已完成与未完成项:
 - PR URL / base / head / 远端 SHA / 回读状态（未交付写原因）:
 - 阻塞与恢复条件 / 授权范围:
-- 关闭与认领释放结果（不以待办冒充完成）:
+- [交付与关闭](../references/integration.md#delivery-checks)的原始写结果、实际回读与未确认项
+- 认领释放的标签、审计评论与引用状态（仅填状态，严禁填写引用值）
 
 ---
 *本报告全文以 Issue 评论写回（主路径）；仅远程不可用时降级落盘 `docs/issues/<N>/verify-report.md`。*
