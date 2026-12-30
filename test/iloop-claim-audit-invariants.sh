@@ -92,7 +92,8 @@ def matrix(d, tool):
         return list(map(json.loads, (d/file).read_text().splitlines()))
 
     def invoke(action, status, mode="ok", ref=None, context=ctx, fd="on", safe="unknown",
-               clock=utc, random=True, channel="private", audit="confirmed", target="issue"):
+               clock=utc, random=True, channel="private", audit="confirmed", target="issue",
+               same_repo=True):
         result, point, rc = status
         old = notes()
         before = (d/"state").read_text().splitlines()
@@ -156,7 +157,8 @@ def matrix(d, tool):
             assert (event["schema"], event["issue"], event["role"], event["action"]) == (
                 "iloop.runtime.v2", "7", role, "issue.claim."+action), evidence
             assert (event["result"], event["checkpoint"], event["exit_code"]) == status, evidence
-            assert event["run_id"] == context.split(":")[2], evidence
+            expected_run = context.split(":")[2] if same_repo else "unknown"
+            assert event["run_id"] == expected_run, evidence
             assert event["write_exit_code"] == (write_rc if writing else "unknown"), evidence
             assert event["audit_exit_code"] == (audit_rc if posting else "unknown"), evidence
             assert event["audit_verification"] == (audit if posting else "unknown"), evidence
@@ -234,7 +236,8 @@ def matrix(d, tool):
     for bad in (None, first, current.replace(":7:", ":8:"), current+"0", current.split(":")[2], "unknown"):
         invoke("release", stop, ref=bad)
     checked("git", "remote", "set-url", "origin", remote.replace("/r.git", "/other.git"))
-    invoke("release", stop, ref=current)
+    # #122: changing the origin invalidates the scoped run as well as the claim.
+    invoke("release", stop, ref=current, same_repo=False)
     checked("git", "remote", "set-url", "origin", remote)
     for mode in ("read-error", "gap", "no-id", "wrong-repo", "duplicate-id"):
         invoke("release", stop, mode, ref=current)
