@@ -78,7 +78,7 @@ classify() {
     issue)
       case "${2:-}" in
         list|create) action="issue.$2" ;;
-        get|evidence|summary|comment|label|priority|status|close|reopen)
+        get|evidence|timeline|summary|comment|label|priority|status|close|reopen)
           action="issue.$2"; target="${3:-}" ;;
         retry|claim)
           target="${3:-}"

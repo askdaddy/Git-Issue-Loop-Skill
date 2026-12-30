@@ -8,7 +8,7 @@ function supported(v,a) {
 # A new or misspelled action is not evidence of a known exclusion.
 function knownAction(a) {
     return supported("v2",a) || a ~ /^(doctor|platform|labels\.init|workspace\.(status|start|finish))$/ ||
-           a ~ /^issue\.(get|list|create|label|evidence|reopen)$/ ||
+           a ~ /^issue\.(get|list|create|label|evidence|timeline|reopen)$/ ||
            a ~ /^integration\.(local|release-view|release-create)$/ ||
            a ~ /^smoke\.(read|sandbox|require-origin)$/
 }
