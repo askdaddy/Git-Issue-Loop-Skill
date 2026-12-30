@@ -1408,7 +1408,7 @@ tea_project() {
   '
 }
 
-# 普通设置专用的完整快照。gh/glab 的结束标记在所有标签验证通过后才出现。
+# 完整快照。gh/glab 的结束标记在所有标签验证通过后才出现。
 # 旧版只有明确不支持结构化选项时才读文本头部，避免把正文或网络错误当作空集。
 read_set_labels() {
   local num="$1" plat out query
@@ -1444,11 +1444,13 @@ read_set_labels() {
       ;;
     *) return 1 ;;
   esac
-  awk '
-    /^--$/ {exit}
+  # A legacy human header cannot prove the boundaries of comma-joined names.
+  awk -v strict="${2:-}" '
+    /^--$/ {header_end=1; exit}
     /^[Ll]abels:[ \t]*/ {
       fields++; sub(/^[Ll]abels:[ \t]*/, "")
       if ($0=="") next
+      if (strict=="retry" && index($0, ",")) exit 1
       count=split($0, labels, ",")
       for (i=1;i<=count;i++) {
         gsub(/^[ \t]+|[ \t]+$/, "", labels[i])
@@ -1456,8 +1458,48 @@ read_set_labels() {
         print labels[i]
       }
     }
-    END {if (fields!=1) exit 1}
+    END {if (fields!=1 || strict=="retry" && !header_end) exit 1}
   ' <<< "$out"
+}
+
+# Consume complete names, preserving multiplicity and the original spelling
+# for a checked removal. No numeric fallback for malformed or mixed inputs.
+retry_classify() {
+  local name k
+  RETRY_STATE=0
+  RETRY_LABEL=""
+  for name in "$@"; do
+    case "$name" in
+      [Rr][Ii][Pp][Ee][Rr]-[Rr][Ee][Tt][Rr][Yy]-*) k="${name#*-*-}" ;;
+      *) continue ;;
+    esac
+    if [[ "$k" != [123] ]]; then
+      RETRY_STATE=invalid
+      break
+    fi
+    if [[ -z "$RETRY_LABEL" ]]; then
+      RETRY_LABEL="$name"
+      RETRY_STATE="$k"
+    elif [[ "$k" != "${RETRY_LABEL##*-}" ]]; then
+      RETRY_STATE=conflict
+    elif [[ "$RETRY_STATE" != conflict ]]; then
+      RETRY_STATE=duplicate
+    fi
+  done
+  case "$RETRY_STATE" in [123]) ;; *) RETRY_LABEL="" ;; esac
+}
+
+retry_snapshot() {
+  local labels name
+  RETRY_STATE=unknown
+  RETRY_LABEL=""
+  labels="$(read_set_labels "$1" retry)" || return 1
+  set --
+  while IFS= read -r name; do
+    [[ -z "$name" ]] || set -- "$@" "$name"
+  done <<< "$labels"
+  retry_classify "$@"
+  [[ "$RETRY_STATE" == [0-3] ]]
 }
 
 # 只取本族完整名称，保留实际拼写。读取或解析中途失败时不暴露部分结果。
@@ -1788,28 +1830,24 @@ cmd_issue_status() {
 # ---------------------------------------------------------------------------
 cmd_issue_retry() {
   local num="$1" action="$2" _ILOOP_RETRY_EMPTY=0
+  local RETRY_STATE RETRY_LABEL
   case "${action}" in
     incr) check_permission retry-incr; require_issue_target "${num}" || return 1 ;;
     reset) check_permission retry-read; require_issue_target "${num}" || return 1 ;;
   esac
 
-  # 读当前重试计数 K：扫描该 Issue 标签，命中 riper-retry-<K>（大小写不敏感）取 K，否则 0
-  local cur=0 lab lab_lc current
-  if ! current="$(raw_issue_labels "${num}")"; then
-    log_error "无法读取 Issue #${num} 的实际标签，不能确定当前重试计数。"
+  local cur
+  if ! retry_snapshot "$num"; then
+    _ILOOP_EVT_OBSERVED="$RETRY_STATE"
+    _iloop_evt_mark failed unknown "retry-$RETRY_STATE" none
+    log_error "Issue #$num 重试计数不可用 ($RETRY_STATE)，请检查完整标签。"
     return 1
   fi
-  while IFS= read -r lab; do
-    [[ -z "${lab}" ]] && continue
-    lab_lc="$(printf '%s' "${lab}" | tr '[:upper:]' '[:lower:]')"
-    case "${lab_lc}" in
-      riper-retry-[1-9]) cur="${lab_lc#riper-retry-}" ;;
-    esac
-  done <<< "${current}"
+  cur="$RETRY_STATE"
 
   case "${action}" in
     get)
-      check_permission retry-read
+      [[ -z "$ROLE" ]] || check_permission retry-read
       _ILOOP_EVT_OBSERVED="$cur"
       _ILOOP_EVT_VERIFICATION=confirmed
       _iloop_evt_mark success unknown read none
