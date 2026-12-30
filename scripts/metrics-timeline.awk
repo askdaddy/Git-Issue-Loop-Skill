@@ -95,13 +95,13 @@ function tlClose(t,k,    link,b,h,x,c,u,state,why,j,lastClose,lastOpen) {
 }
 # Feed only linked, typed intervals into the same clipping, union and
 # precedence rules as the original v1 facts. Never close a gap at ASOF.
-function tlInterval(t,metric,a,b,name,    k,start,end) {
+function tlInterval(t,metric,a,b,name,uncertain,    k,start,end) {
     k=metric SUBSEP (a ? a : b)
     start=(a ? tlDate[a] : "?"); end=(b ? tlDate[b] : "?")
     issue[k]=t; kind[k]=metric; ref[k]=ref[a ? a : b]
     active[k]=1; at[k]=stamp(start)
     data[k]=metric " " t " " ref[k] (metric=="wait" ? " manual " : " read ") start " " end
-    if (metric=="phase") data[k]=data[k] " " name " " (tlFull[t] && !tlGap[t] && !tlBroken[t] ? "full" : "partial")
+    if (metric=="phase") data[k]=data[k] " " name " " (tlFull[t] && !tlGap[t] && !tlBroken[t] && !uncertain ? "full" : "partial")
     if (metric=="wait") data[k]=data[k] " - - -"
     print "15 span",t,metric,(name ? name : "-"),(a ? ref[a] : "?"),(b ? ref[b] : "?")
 }
@@ -135,7 +135,7 @@ function tlPauses(t,    row,f,a,b) {
 }
 # Pair transitions in platform time, never numeric ID order. A repeated
 # start or indistinguishable transitions cannot establish a closed span.
-function tlLabels(t,    n,k,i,j,l,a,v,m,order,opened,bad,ends) {
+function tlLabels(t,    n,k,i,j,l,a,v,m,order,opened,bad,ends,start,end,uncertain) {
     for (k in tlLabel) if (issue[k]==t) {
         i=++n
         while (i>1 && tlTime[order[i-1]]>tlTime[k]) { order[i]=order[i-1]; i-- }
@@ -163,23 +163,27 @@ function tlLabels(t,    n,k,i,j,l,a,v,m,order,opened,bad,ends) {
         v=tlValue[k]; a=(tlKind[k]=="add" ? k : ""); l=(a ? ends[k] : k)
         m=(v=="blocked" ? "block" : "phase")
         if (bad[v]) continue
+        uncertain=0
         # Two concurrent phase labels are not two independent elapsed times.
         if (m=="phase" && a && l) {
             for (j in ends) {
                 if (j==k || bad[tlValue[j]] || tlValue[j]=="blocked") continue
-                # An unmatched transition inside this phase still proves
-                # a conflict. Adjacent phases may share a boundary.
-                if (ends[j]) {
-                    if (tlTime[ends[j]]<=tlTime[a] || tlTime[j]>=tlTime[l]) continue
-                } else if (tlKind[j]=="add") {
-                    if (tlTime[j]<tlTime[a] || tlTime[j]>=tlTime[l]) continue
-                } else if (tlTime[j]<=tlTime[a] || tlTime[j]>tlTime[l]) continue
+                # A known boundary can rule out overlap, including adjacency.
+                start=(tlKind[j]=="add" ? j : ""); end=(start ? ends[j] : j)
+                if ((start && tlTime[start]>=tlTime[l]) || (end && tlTime[end]<=tlTime[a])) continue
+                # A lone transition outside the span could enclose it.
+                # Preserve its measured length but withhold the net value.
+                if ((!end && tlTime[start]<tlTime[a]) || (!start && tlTime[end]>tlTime[l])) {
+                    uncertain=1
+                    continue
+                }
                 l=""
                 print "15 label",t,ref[k],"overlap"
                 break
             }
         }
-        tlInterval(t,m,a,l,v)
+        if (uncertain && l) print "15 label",t,ref[k],"possible-overlap"
+        tlInterval(t,m,a,l,v,uncertain)
     }
 }
 function timelines(    t,k,f,s,n,j,parts,a) {
