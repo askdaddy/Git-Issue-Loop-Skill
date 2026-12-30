@@ -79,8 +79,13 @@ def show_labels(tool, labels, directory, mode, kind, query):
         reads += int(counter.read_text())
         counter.write_text(str(reads))
         added = (directory / "added").exists()
+        if mode == "prewrite-change" and reads == 2:
+            record(directory / "fault", mode)
+            labels = ["riper-retry-3" if v == "riper-retry-1" else v for v in labels]
+            (directory / "state").write_text("".join(v + "\n" for v in labels))
         record(directory / "observations", ["after" if added else "before", labels])
-        if added and mode == "final-read-fail":
+        if ((added and mode == "final-read-fail") or
+                (mode == "cleanup-read-fail" and (directory / "changes").stat().st_size)):
             record(directory / "fault", mode)
             sys.exit(4)
         if mode in ("missing-field", "truncated"):
@@ -135,6 +140,9 @@ def edit_labels(directory, labels, operation, label, mode):
                 record(directory / "fault", mode)
         elif mode != "absent-error" or label in labels:
             labels = [item for item in labels if item != label]
+            if mode == "insert-during-cleanup":
+                record(directory / "fault", mode)
+                labels.append("riper-retry-3")
         else:
             record(directory / "fault", mode)
             sys.exit(7)
@@ -149,6 +157,9 @@ def edit_labels(directory, labels, operation, label, mode):
         if mode == "reappeared":
             labels.append(os.environ["OLD"])
     (directory / "state").write_text("".join(item + "\n" for item in labels))
+    if operation == "remove" and mode == "delete-lost":
+        record(directory / "fault", mode)
+        sys.exit(7)
     if operation == "add" and mode == "lost-response":
         sys.exit(7)
 

@@ -5,6 +5,7 @@ unset PYTHONOPTIMIZE ILOOP_CLAIM_REF ILOOP_RUN_ID ILOOP_EVENTS_FD ILOOP_CONTEXT 
 cd "$(dirname "$0")/.."
 python3 -u - <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -157,6 +158,105 @@ def lifecycle(tmp):
     replay([a[0], dict(a[0], result="failed")], 1)
     print("PASS Q1/Q2, replay 5 -> 4, unknown x 2, missing x 2, distinct kept, conflict stopped")
 
+def retry_cases(d, tool, labels, state, issue):
+    """#120. Keep a trace of attempted edits independently of the final snapshot."""
+    first, second, third = [f"riper-retry-{k}" for k in (1, 2, 3)]
+    keep = ["p1", "riper-claimed", "riper-review", secret]
+    reset = ("reset", "--confirm-reset", "7")
+    incr = ("incr", "--expect", "1")
+    remove = [["remove", first]]
+    advance = remove + [["add", second]]
+
+    def check(args, final, changes, *, rc=0, mode="ok", **opts):
+        out, err, calls, trace, edits = issue("retry", *args, rc=rc, mode=mode, **opts)
+        evidence = (tool, args, mode, out, err, edits, state())
+        assert not trace and edits == changes and state() == keep + final, evidence
+        assert "unbound variable" not in err and "riper-retry-" not in (d/"events").read_text(), evidence
+        if mode != "ok":
+            assert records(d, "fault") == [mode], evidence
+        if rc:
+            assert not out and err, evidence
+        elif args[0] == "get":
+            assert out == final[0][-1] + "\n", evidence
+        else:
+            assert ("已清零" if args == reset else "已登记") in out, evidence
+        return out, err, calls, edits
+
+    assert issue("retry", "get", observed="0")[0] == "0\n"
+    issue("retry", "incr", role="developer", rc=1, rule="ROLE-001", result="denied")
+    for size in (2, 3):
+        for order in permutations([first, second, third], size):
+            labels(*keep, *order)
+            check(("incr",), list(order), [], rc=1, result="failed",
+                  checkpoint="retry-conflict", verification="unknown", side_effects="none")
+    for initial, reason in [([first, first.upper()], "duplicate"), ([first, "riper-retry-0"], "invalid"),
+                            ([first, second], "conflict")]:
+        for args in (incr, reset):
+            labels(*keep, *initial)
+            check(args, initial, [], rc=1, checkpoint="retry-"+reason, side_effects="none")
+    for mode in ("missing-field", "read-fail", "truncated"):
+        labels(*keep, first)
+        check(incr, [first], [], mode=mode, rc=1, checkpoint="retry-unknown", side_effects="none")
+    print(tool, "#120 M1 PASS 12/12 conflicting increments refused with zero edits")
+
+    for role, old in zip(("planner", "developer", "reviewer"), (first.upper(), second, third)):
+        labels(*keep, old)
+        check(reset, [], [["remove", old]], role=role, target="0", observed="0",
+              result="success", verification="confirmed", checkpoint="cleared")
+    check(reset, [], [], verification="confirmed", observed="0", side_effects="none")
+    check(("incr", "--expect", "0"), [first], [["add", first]], result="success",
+          target="1", observed="1", checkpoint="incremented", verification="confirmed")
+    labels(*keep, first.upper())
+    check(incr, [second], [["remove", first.upper()], ["add", second]],
+          verification="confirmed", observed="2", target="2")
+
+    # M3 is exactly the first three rows. Each injection must have fired.
+    for args, mode, final, edits, observed, checkpoint, rc, result, verify, effects in [
+        (incr, "retained", [first], remove, "1", "cleanup-mismatch", 1, "failed", "mismatch", "unknown"),
+        (incr, "unchanged", [], advance, "0", "write-mismatch", 1, "partial", "mismatch", "label-cleanup-only"),
+        (reset, "retained", [first], remove, "1", "cleanup-mismatch", 1, "failed", "mismatch", "unknown"),
+        (incr, "delete-fail", [first], remove, "1", "remove-failed", 7, "failed", "mismatch", "unknown"),
+        (incr, "delete-lost", [], remove, "0", "remove-failed", 7, "partial", "mismatch", "label-cleanup-only"),
+        (reset, "delete-lost", [], remove, "0", "remove-failed", 7, "partial", "confirmed", "label-cleanup-only"),
+        (incr, "add-fail", [], advance, "0", "add-failed", 7, "partial", "mismatch", "label-cleanup-only"),
+        (incr, "final-read-fail", [second], advance, "unknown", "readback-failed", 1, "partial", "unknown", "unknown"),
+        (incr, "cleanup-read-fail", [], remove, "unknown", "readback-failed", 1, "failed", "unknown", "unknown"),
+        (reset, "cleanup-read-fail", [], remove, "unknown", "readback-failed", 1, "failed", "unknown", "unknown"),
+        (incr, "insert-during-cleanup", [third], remove, "3", "cleanup-mismatch", 1, "partial", "mismatch", "label-cleanup-only"),
+    ]:
+        labels(*keep, first)
+        check(args, final, edits, rc=rc, mode=mode, target="0" if args == reset else "2",
+              checkpoint=checkpoint, observed=observed, result=result, verification=verify, side_effects=effects)
+        print(tool, args[0], mode, "rc", rc, "observed", observed, checkpoint, verify, effects, "final", final)
+    print(tool, "#120 M3 PASS 0/3 false completions")
+    for args in (reset, incr):
+        labels(*keep, first)
+        check(args, [third], [], rc=1, mode="prewrite-change", checkpoint="retry-changed", side_effects="none")
+
+    # Replay identical *fixtures*, never an actual increment. Compare CLI calls,
+    # messages, return code, state and edits with and without the event writer.
+    for mode, rc in (("ok", 0), ("lost-response", 7)):
+        trials = []
+        for channel in ("off", "closed", "readonly", "direct", "on"):
+            labels(*keep, first)
+            trials.append(check(incr, [second], advance, rc=rc, mode=mode, channel=channel,
+                                verification="confirmed", target="2", observed="2",
+                                checkpoint="add-failed" if rc else "incremented",
+                                result="partial" if rc else "success",
+                                side_effects="unknown" if rc else "remote-write"))
+        assert all(t == trials[0] for t in trials), trials
+
+    # The last fixture persisted 2 but the add returned 7. Recovery is read-only.
+    for _ in range(2):
+        check(("get",), [second], [], observed="2", verification="confirmed")
+    check(incr, [second], [], rc=1, checkpoint="retry-changed", side_effects="none")
+    check(("incr", "--expect", "2"), [third], [["remove", second], ["add", third]],
+          target="3", observed="3", verification="confirmed")
+    check(("incr",), [third], [], rc=1, checkpoint="retry-limit", observed="3", result="denied")
+    labels()
+    print(tool, "#120 PASS 1->2 lost response rc=7, two read-only recoveries, stale K rejected, 2->3, cap")
+
+
 def matrix(d, tool):
     env = fixture(d, tool)
     ctx = run(env, "bash", entry, "start", "7", check=True).stdout.strip()
@@ -176,13 +276,20 @@ def matrix(d, tool):
         for name in ("calls", "events", "changes", "trace", "fault"):
             (d/name).write_text("")
         opts = dict(env, MODE=mode)
+        if args[:2] == ["issue", "retry"]:
+            # Bash 3.2 can consume a byte of UTF-8 punctuation adjacent to
+            # an unbraced variable. Run these paths under a multibyte locale.
+            opts["LC_ALL"] = "C.UTF-8"
         if channel not in ("off", "fd"):
             opts["ILOOP_EVENTS_FD"] = "3"
         setup = {"on": 'exec 3>"$ILOOP_FIXTURE_DIR/events"', "off": "exec 3>&-",
                  "closed": "exec 3>&-", "fd": 'exec 3>"$ILOOP_FIXTURE_DIR/events"',
                  "readonly": "exec 3</dev/null", "broken": "exec 3> >(exit 0); sleep 0.1"}
         argv = ["bash", entry, "--context", context, "--role", role, *args]
-        cp = run(opts, "/bin/bash", "-c", setup[channel]+'; exec "$@"', "probe", *argv)
+        if channel == "direct":
+            argv = ["/bin/bash", ops, "--role", role, *args]
+        redirect = setup["on" if channel == "direct" else channel]
+        cp = run(opts, "/bin/bash", "-c", redirect+'; exec "$@"', "probe", *argv)
         events, calls = records(d, "events"), records(d, "calls")
         trace, changes = records(d, "trace"), records(d, "changes")
         evidence = (tool, args, mode, cp.returncode, cp.stderr, trace, changes, events)
@@ -242,19 +349,7 @@ def matrix(d, tool):
     assert state() == []
     issue("claim", "claim", mode="add-fail", rc=7, result="failed", checkpoint="add-failed")
     assert state() == [] and not records(d, "trace")
-    assert issue("retry", "get", observed="0")[0] == "0\n"
-    issue("retry", "incr", role="developer", rc=1, rule="ROLE-001", result="denied")
-    issue("retry", "incr", verification="unknown", target="1")
-    assert state() == ["riper-retry-1"]
-    issue("retry", "incr", rc=7, mode="add-fail", result="partial", checkpoint="add-failed")
-    assert state() == []
-    labels("riper-retry-3")
-    issue("retry", "incr", rc=1, checkpoint="retry-limit", observed="3", result="denied")
-    assert state() == ["riper-retry-3"]
-    issue("retry", "reset", mode="retained", verification="unknown")
-    assert state() == ["riper-retry-3"]
-    issue("retry", "reset", verification="confirmed", observed="0")
-    assert state() == []
+    retry_cases(d, tool, labels, state, issue)
     close = ["issue", "close", "7"]
     invoke(close, role="developer", rc=1, result="denied", rule="ROLE-001")
     invoke(close, mode="close-fail", rc=11, result="failed", rule="unknown")
