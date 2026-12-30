@@ -39,8 +39,8 @@
 #     优先级只能用平台 label 能力表达，禁止写进 Issue 标题。
 #   - 状态 riper-research / riper-innovation / riper-plan / riper-execute /
 #     riper-review / riper-verified / riper-blocked（描述 RIPER 各阶段，同时只能一个）
-#   - 重试计数 riper-retry-1 / -2 / -3（QA 审查 FAIL 退回计划的轮次，达 3 即上限须转
-#     riper-blocked）；incr 仅 reviewer 可用，get/reset 不限角色。
+#   - 重试计数 riper-retry-1 / -2 / -3。2→3 本轮退 Plan，新一轮从 3 开始
+#     仍 FAIL 才转 riper-blocked。仅 reviewer 可增，重置须针对本票明确授权。
 #   - 认领 riper-claimed（第四类，受管但**不排他**）：多会话并行时标记某 Issue 已被
 #     某会话认领，自动挑选跳过之。由 issue claim <N> claim|release|get 操作，计入内置标签。
 #   - 自由标签（第五类，**不排他**）由 Agent 自定义，便于上下文召回（如 module/xxx、
@@ -53,7 +53,7 @@
 #       planner   riper-research / riper-innovation / riper-plan
 #       developer riper-execute / riper-review / riper-blocked
 #       reviewer  riper-plan（FAIL 退回） / riper-verified / riper-blocked
-#   - retry incr 仅 reviewer 可用（get / reset 不限角色）；
+#   - retry 写入须显式角色，incr 仅 reviewer 可用，reset 须确认本票。
 #   - claim claim/release/get 不限角色（跨会话协调信号，非状态裁决）；对已认领 Issue
 #     执行 claim 会被拒绝（不抢占），硬校验在 cmd_issue_claim 内；
 #   - label add/remove 不限角色，但禁止操作上述三个互斥标签族与认领族（优先级 / 状态 /
@@ -104,7 +104,9 @@ Commands:
   git-ops.sh issue reopen <num>                    重新打开 Issue
   git-ops.sh issue priority <num> <p0|p1|p2|p3|none>    设置优先级；none 仅显式 PM 清空并回读
   git-ops.sh issue status <num> <riper-*|none>          切换状态；none 仅显式角色清其有权状态
-  git-ops.sh issue retry <num> <incr|get|reset>    重试计数持久化（排他 riper-retry-K；incr 仅 QA 可用）
+  git-ops.sh issue retry <N> get                     完整空族为 0，唯一合法值为 1–3，异常非零
+  git-ops.sh --role reviewer issue retry <N> incr [--expect K]  QA 按原报告绑定起点 K
+  git-ops.sh --role <角色> issue retry <N> reset --confirm-reset <N>  仅获用户明确授权后清零
   git-ops.sh issue claim <num> <claim|release|get> 认领互斥，已认领拒绝抢占。保存 claim_ref，释放时经 ILOOP_CLAIM_REF 传回
   git-ops.sh issue label <num> add <label>         添加自由标签（上下文召回用）
   git-ops.sh issue label <num> remove <label>      移除自由标签
@@ -435,7 +437,7 @@ label_meta() {
     riper-blocked)    echo "B60205 RIPER 异常终态：重试超限或遭遇阻塞，需人工介入" ;;
     riper-retry-1)    echo "FBCA04 RIPER 重试计数：审查 FAIL 退回 1 次（仅 QA 可递增）" ;;
     riper-retry-2)    echo "D93F0B RIPER 重试计数：审查 FAIL 退回 2 次（仅 QA 可递增）" ;;
-    riper-retry-3)    echo "B60205 RIPER 重试计数：审查 FAIL 退回 3 次，已达上限须转 riper-blocked" ;;
+    riper-retry-3)    echo "B60205 RIPER 重试计数：新一轮从 3 开始仍 FAIL 才转 riper-blocked" ;;
     riper-claimed)    echo "000000 RIPER 认领：该 Issue 已被某会话认领，自动挑选跳过（非排他，经 issue claim 操作）" ;;
     *) return 1 ;;
   esac
@@ -536,6 +538,23 @@ path_writable() {
 check_permission() {
   local action="$1" value="${2:-}"
 
+  # Label aliases must not bypass the retry write gates, even without a role.
+  case "$action" in
+    label-add|label-remove)
+      if is_retry_label "$(printf '%s' "$value" | LC_ALL=C tr '[:upper:]' '[:lower:]')"; then
+        log_error "重试计数标签只允许经 issue retry 操作。"
+        exit 1
+      fi
+      ;;
+    retry-incr|retry-reset)
+      if [[ -z "$ROLE" ]]; then
+        _iloop_evt_mark denied ROLE-001 permission-denied none
+        log_error "写重试计数须明确指定角色。"
+        exit 1
+      fi
+      ;;
+  esac
+
   # 未指定角色：警告后放行（人工直接调用场景）
   if [[ -z "${ROLE}" ]]; then
     log_info "未指定 --role，跳过权限硬校验（Agent 调用时建议携带 --role）。"
@@ -594,10 +613,6 @@ check_permission() {
         log_error "标签 '${value}' 属于互斥标签族，请改用 'issue priority' / 'issue status' 子命令；显式 none 可按角色权限清空该族。"
         exit 1
       fi
-      if is_retry_label "${value}"; then
-        log_error "标签 '${value}' 属于重试计数族（排他），请改用 'issue retry <num> incr|get|reset' 子命令。"
-        exit 1
-      fi
       if is_claim_label "${value}"; then
         log_error "标签 '${value}' 属认领族，请改用 'issue claim <num> claim|release|get' 子命令（标签和审计分步写入，结果分别核对）。"
         exit 1
@@ -612,8 +627,8 @@ check_permission() {
         exit 1
       fi
       ;;
-    retry-read)
-      # 只读：三角色均放行（get / reset 不限角色）
+    retry-read|retry-reset)
+      # 重置还须在命令入口逐票确认。
       ;;
     claim-read|claim-write)
       # 认领是跨会话协调信号、非 Issue 状态裁决，三角色（及无角色）均放行；
@@ -1179,7 +1194,9 @@ raw_label_add() {
   local __plat
   __plat="$(detect_platform)" || exit 1
   # ensure 失败不立即中止：由下方 add 的结果最终判定（见 raw_label_ensure 注释）。
-  raw_label_ensure "${label}" || ensure_rc=$?
+  # Retry writes target only preinstalled labels. Avoid a repository lookup
+  # between the empty-set check and the add.
+  if ! is_retry_label "$label"; then raw_label_ensure "$label" || ensure_rc=$?; fi
   case "${__plat}" in
     gh)
       require_cli gh
@@ -1204,6 +1221,8 @@ raw_label_add() {
       ;;
   esac
   if [[ "${add_rc}" -ne 0 ]]; then
+    # Retry diagnoses the request together with the subsequent snapshot.
+    if is_retry_label "$label"; then return "$add_rc"; fi
     if [[ "${ensure_rc}" -ne 0 ]]; then
       log_error "添加标签 '${label}' 失败（add 退出码 ${add_rc}），且创建前置未成功：${ILOOP_LABEL_ENSURE_ERR:-原因未知}"
     else
@@ -1526,18 +1545,14 @@ retry_snapshot() {
 # 只取本族完整名称，保留实际拼写。读取或解析中途失败时不暴露部分结果。
 read_issue_family() {
   local labels
-  if [[ "$2" == "$RETRY_LABELS" ]]; then
-    labels="$(raw_issue_labels "$1")" || return 1
-  else
-    labels="$(read_set_labels "$1")" || return 1
-  fi
+  labels="$(read_set_labels "$1")" || return 1
   LC_ALL=C awk -v family="$2" '
     BEGIN {n=split(family, names, " "); for (i=1;i<=n;i++) member[names[i]]=1}
     tolower($0) in member {print}
   ' <<< "$labels"
 }
 
-# #14 先按规范名移除，不依赖文本读取。retry 保持原有尽力清理策略。
+# #14 先按规范名移除，不依赖文本读取。仅用于阶段和优先级。
 raw_label_remove_family_ci() {
   local num="$1" keep="$2" family="$3"
   local f actual current remaining variants="" result=failed evidence=""
@@ -1556,13 +1571,6 @@ raw_label_remove_family_ci() {
     raw_label_remove "$num" "$actual" || true
     variants+="$actual"$'\n'
   done <<< "$current"
-  if [[ "$family" == "$RETRY_LABELS" ]]; then
-    # The existing read is before variant cleanup. A nonempty result is
-    # therefore not necessarily the final set.
-    if [[ -z "$current" ]]; then _ILOOP_RETRY_EMPTY=1; fi
-    return 0
-  fi
-
   remaining="$current"
   if [[ -n "$variants" ]] && ! remaining="$(read_issue_family "$num" "$family")"; then
     log_error "补删变体后回读失败，不能保证同族标签排他；删除结果未知，已停止添加，请严格回读。"
@@ -1842,22 +1850,83 @@ cmd_issue_status() {
 }
 
 # ---------------------------------------------------------------------------
-# 重试计数持久化：把 QA 审查 FAIL 的轮次落到排他的 riper-retry-K 标签上。
-# 用法：cmd_issue_retry <num> <incr|get|reset>
-#   get   —— 读当前 K（命中 riper-retry-K 输出 K，无则输出 0）；不限角色（retry-read）。
-#   incr  —— 仅 QA：K≥3 则报错转 riper-blocked；否则排他清理后写入 riper-retry-$((K+1))。
-#   reset —— 排他清理全部 retry 标签（新一轮闭环清零）；不限角色。
-# 跨族安全：仅触碰 RETRY_LABELS，绝不影响 p0~p3 与 riper-* 状态标签。
-# ---------------------------------------------------------------------------
-cmd_issue_retry() {
-  local num="$1" action="$2" _ILOOP_RETRY_EMPTY=0
-  local RETRY_STATE RETRY_LABEL
-  case "${action}" in
-    incr) check_permission retry-incr; require_issue_target "${num}" || return 1 ;;
-    reset) check_permission retry-read; require_issue_target "${num}" || return 1 ;;
-  esac
+# Only retry_classify values can reach the event fields. A complete read can
+# confirm an observed value even if the request failed. Never replay a write.
+retry_verify_write() {
+  local num="$1" step="$2" rc="$3" cleaned="$4" old="$5"
+  local checkpoint=write-mismatch result=failed effects=unknown
+  retry_snapshot "$num" || true
+  _ILOOP_EVT_OBSERVED="$RETRY_STATE"
+  if [[ "$RETRY_STATE" == unknown ]]; then
+    _ILOOP_EVT_VERIFICATION=unknown
+    checkpoint=readback-failed
+  elif [[ "$RETRY_STATE" == "$_ILOOP_EVT_TARGET" ]]; then
+    _ILOOP_EVT_VERIFICATION=confirmed
+  else
+    _ILOOP_EVT_VERIFICATION=mismatch
+  fi
 
-  local cur
+  if [[ "$step" == remove ]]; then
+    # A verified gap is required before adding. New or retained members
+    # belong to the caller to investigate, never to a cleanup loop.
+    if [[ "$RETRY_STATE" == 0 ]]; then
+      if [[ "$rc" == 0 ]]; then return 0; fi
+      result=partial
+      effects=label-cleanup-only
+    elif [[ "$RETRY_STATE" != unknown ]]; then
+      checkpoint=cleanup-mismatch
+      if [[ "$RETRY_STATE" == [123] && "$RETRY_STATE" != "$old" ]]; then
+        result=partial
+        effects=label-cleanup-only
+      fi
+    fi
+  else
+    if [[ "$rc" == 0 && "$_ILOOP_EVT_VERIFICATION" == confirmed ]]; then return 0; fi
+    if [[ "$cleaned" == 1 ]]; then
+      result=partial
+      if [[ "$RETRY_STATE" == 0 ]]; then effects=label-cleanup-only; fi
+    elif [[ "$_ILOOP_EVT_VERIFICATION" == confirmed ]]; then
+      result=partial
+    fi
+  fi
+
+  if [[ "$rc" != 0 ]]; then
+    checkpoint="$step-failed"
+  else
+    rc=1
+  fi
+  _iloop_evt_mark "$result" unknown "$checkpoint" "$effects"
+  log_error "Issue #$num 重试操作停止 ($checkpoint, rc=$rc)，目标 $_ILOOP_EVT_TARGET，实读 $RETRY_STATE，核验 $_ILOOP_EVT_VERIFICATION。请核对原报告与标签，勿重放。"
+  return "$rc"
+}
+
+cmd_issue_retry() {
+  local num="$1" action="$2" expected="" cur original rc=0 cleaned=0 target=0
+  local RETRY_STATE RETRY_LABEL
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || { log_error "Issue 编号必须为正整数。"; return 1; }
+  case "$action" in
+    get)
+      [[ $# == 2 ]] || usage
+      [[ -z "$ROLE" ]] || check_permission retry-read
+      ;;
+    incr)
+      check_permission retry-incr
+      if [[ $# != 2 ]]; then
+        [[ $# == 4 && "$3" == --expect && "$4" == [0-3] ]] || usage
+        expected="$4"
+      fi
+      require_issue_target "$num" || return 1
+      ;;
+    reset)
+      check_permission retry-reset
+      if [[ $# != 4 || "$3" != --confirm-reset || "$4" != "$num" ]]; then
+        _iloop_evt_mark denied unknown reset-confirmation none
+        log_error "重置须用户明确授权本票。获得授权后请用 issue retry $num reset --confirm-reset $num"
+        return 1
+      fi
+      require_issue_target "$num" || return 1
+      ;;
+  esac
   if ! retry_snapshot "$num"; then
     _ILOOP_EVT_OBSERVED="$RETRY_STATE"
     _iloop_evt_mark failed unknown "retry-$RETRY_STATE" none
@@ -1865,53 +1934,52 @@ cmd_issue_retry() {
     return 1
   fi
   cur="$RETRY_STATE"
+  original="$RETRY_LABEL"
+  if [[ "$action" == get ]]; then
+    _ILOOP_EVT_OBSERVED="$cur"
+    _ILOOP_EVT_VERIFICATION=confirmed
+    _iloop_evt_mark success unknown read none
+    printf '%s\n' "$cur"
+    return
+  fi
+  if [[ "$action" == incr ]]; then
+    if [[ "$cur" == 3 ]]; then
+      _ILOOP_EVT_OBSERVED=3
+      _iloop_evt_mark denied unknown retry-limit none
+      log_error "已达重试上限 3 次。核对原报告，新一轮仍 FAIL 才转 riper-blocked。"
+      return 1
+    fi
+    target=$((cur + 1))
+  fi
 
-  case "${action}" in
-    get)
-      [[ -z "$ROLE" ]] || check_permission retry-read
-      _ILOOP_EVT_OBSERVED="$cur"
-      _ILOOP_EVT_VERIFICATION=confirmed
-      _iloop_evt_mark success unknown read none
-      printf '%s\n' "${cur}"
-      ;;
-    reset)
-      raw_label_remove_family_ci "${num}" "" "$RETRY_LABELS" || return 1
-      _ILOOP_EVT_TARGET=0
-      if [[ "$_ILOOP_RETRY_EMPTY" == 1 ]]; then
-        _ILOOP_EVT_OBSERVED=0
-        _ILOOP_EVT_VERIFICATION=confirmed
-        _iloop_evt_mark success unknown cleared unknown
-        if [[ "$cur" != 0 ]]; then _iloop_evt_mark "" "" "" remote-write; fi
-      else
-        _iloop_evt_mark success unknown returned unknown
-      fi
-      log_info "重试计数已清零（移除全部 riper-retry-* 标签）。"
-      ;;
-    incr)
-      if [[ "${cur}" -ge 3 ]]; then
-        _ILOOP_EVT_OBSERVED="$cur"
-        _iloop_evt_mark denied unknown retry-limit none
-        log_error "已达重试上限 3 次（当前 riper-retry-${cur}），应转 riper-blocked 等待人工介入，不再自增。"
-        exit 1
-      fi
-      local next=$((cur + 1)) add_rc=0
-      _ILOOP_EVT_TARGET="$next"
-      # 排他：先移除同族其他 retry 标签（大小写不敏感），再写入 next
-      raw_label_remove_family_ci "${num}" "riper-retry-${next}" "$RETRY_LABELS" || return 1
-      raw_label_add "${num}" "riper-retry-${next}" || add_rc=$?
-      if [[ "$add_rc" != 0 ]]; then
-        if [[ "$cur" != 0 && "$_ILOOP_RETRY_EMPTY" == 1 ]]; then
-          _iloop_evt_mark partial unknown add-failed label-cleanup-only
-        fi
-        return "$add_rc"
-      fi
-      _iloop_evt_mark success unknown returned remote-write
-      log_info "重试计数已登记为 riper-retry-${next}（同族已排他清理）。"
-      ;;
-    *)
-      usage
-      ;;
-  esac
+  # --expect binds the report to its original K. Also compare the exact
+  # spelling just before mutation. There is no CAS between CLI requests.
+  if [[ -n "$expected" && "$expected" != "$cur" ]] ||
+     ! retry_snapshot "$num" || [[ "$RETRY_LABEL" != "$original" ]]; then
+    _ILOOP_EVT_OBSERVED="$RETRY_STATE"
+    _iloop_evt_mark failed unknown retry-changed none
+    log_error "Issue #$num 重试起点已变化或无法确认 ($RETRY_STATE)，停止写入。"
+    return 1
+  fi
+  _ILOOP_EVT_TARGET="$target"
+  if [[ -n "$original" ]]; then
+    raw_label_remove_checked "$num" "$original" 2>/dev/null || rc=$?
+    retry_verify_write "$num" remove "$rc" 0 "$cur" || return $?
+    cleaned=1
+  fi
+  if [[ "$action" == reset ]]; then
+    _ILOOP_EVT_OBSERVED=0
+    _ILOOP_EVT_VERIFICATION=confirmed
+    _iloop_evt_mark success unknown cleared none
+    if [[ "$cleaned" == 1 ]]; then _iloop_evt_mark "" "" "" remote-write; fi
+    log_info "重试计数已清零。"
+    return
+  fi
+
+  raw_label_add "$num" "riper-retry-$target" verified-set || rc=$?
+  retry_verify_write "$num" add "$rc" "$cleaned" "$cur" || return $?
+  _iloop_evt_mark success unknown incremented remote-write
+  log_info "重试计数已登记为 riper-retry-$target。"
 }
 
 # ---------------------------------------------------------------------------
@@ -3420,13 +3488,13 @@ main() {
           cmd_issue_status "$1" "$2"
           ;;
         retry)
-          [[ $# -eq 2 ]] || usage
+          [[ $# -ge 2 ]] || usage
           case "$2" in
             incr|get|reset) ;;
             *) usage ;;
           esac
           _iloop_evt_v2 "issue.retry.$2" "$1"
-          cmd_issue_retry "$1" "$2"
+          cmd_issue_retry "$@"
           ;;
         claim)
           [[ $# -eq 2 ]] || usage
