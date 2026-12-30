@@ -23,7 +23,7 @@
 |---|---|
 | `issue.status` / `issue.priority` | target 为规范阶段、p0–p3 或 `none`。核验通过时 observed 与目标相同。实读不符报告可识别的单值、`none` 或 `conflict`。清理后添加失败与写后无法回读均不确认最终值 |
 | `issue.claim.get` / `issue.claim.claim` / `issue.claim.release` | 读取 `claimed` 或 `unclaimed`。重复认领 `already-claimed`，无需释放 `unchanged`。两步返回 `audited`，标签调用成功但审计失败为 `partial / audit-failed`，两步均失败为 `failed`。移除报错但审计返回为 `partial / removal-uncertain`，可伴随退出 0。内部评论不另发事件 |
-| `issue.retry.get` / `issue.retry.incr` / `issue.retry.reset` | 读到计数为数字字符串。达到上限 `retry-limit`，越权 `ROLE-001 / permission-denied`。仅已有读取证实空族时确认清零。增量调用返回 `returned` 不确认写后值。已读到原计数消失且新增报错才报局部完成 |
+| `issue.retry.get` / `issue.retry.incr` / `issue.retry.reset` | 成功读取为 `read`，写后确认目标为 `incremented` 或 `cleared`。历史记录中的 `returned` 只能说明命令返回。见[重试核验与恢复](#retry-recovery) |
 | `issue.close` / `integration.push` / `integration.pr-create` | 越权无写入，执行错误与角色拒绝分开。`returned` 只表示调用成功。`remote-write` 表示至少一个写步骤成功返回，不能推出远端最终状态 |
 | `integration.pr-list` / `integration.pr-view` | `empty` 无输出，`rows` 有列表输出，`read` 详情有返回，`query-failed` 查询报错。`pr` 取查看参数，`issue` 仅取已绑定的明确关联，未知目标使用 `start unknown`。详情仍须按[集成契约](integration.md)核对编号、分支、SHA 和分页 |
 | `issue.summary` | 正整数 `node`。`published` 发布已回读，`recovered` 写入报错但回读确认，`reused` 已有唯一同文。`lookup-uncertain` 查重不确定，`receipt-uncertain` 写后未确认，均停止。事件不含正文和评论地址 |
@@ -35,6 +35,39 @@
 `bash scripts/run.sh events < events.ndjson` 读取脚本原始单行 NDJSON。仅接收原始扁平格式，勿先重排字段或格式化。当前输入内相同有效 `event_id` 且逐字相同只输出一次，异文冲突或格式错退出非零，丢弃该批输出并排查。编号不同的调用分别保留，缺失或 `unknown` 逐行保留，不能据此判断唯一次数。不建统计库。
 
 从仓库根目录执行 `bash test/iloop-runtime-v2-invariants.sh` 复核独立进程、并行任务、角色交接、暂停恢复、写失败、拒绝、摘要冲突和通道故障。四次调用应得 4 条、1 个 run、4 个事件编号，两轮并行为 8 / 2 / 8，四条追加一条副本后为 5 行、4 个动作。模拟 CLI 验证分支和轨迹，真实宿主绑定和线上写入需分别列证。
+
+<a id="retry-recovery"></a>
+## 重试核验与恢复
+
+含 #120 的源码在关闭采集时仍执行相同保护。读写命令见[中文入口](../README_CN.md#核对-qa-重试计数)与[英文入口](../README.md#check-qa-retries)。直接调用未绑定的 v1 不发 retry 事件。旧版 v2 的 `verification=unknown` 不能补算为已确认。
+
+### 先看请求结果，再核对远端
+
+- `issue retry N get` 完整读取时返回数字 0–3。诊断包括多值 `conflict`、同值重复 `duplicate`、非法 `invalid` 或读取不全 `unknown`。出现这些异常时，检查点为对应的 `retry-*`，不返回计数、不写标签。写前起点变化时停在 `retry-changed`。
+- 仅当旧版 glab 或 tea 明确不支持相应结构化选项时，单票回退到文本头部。要求 `--` 结束行之前恰有一个 `labels:` 或 `Labels:` 字段。字段为空可确认空族，含逗号则无法区分标签内的逗号与多个标签，按 `unknown` 停止。正文同名字段不参与判断。
+- `permission-denied` 表示角色不符，`retry-limit` 表示已到上限，`reset-confirmation` 表示重置确认缺失或票号不符。均停止写入，不得通过换角色、重跑或清零绕过。
+- 写入只有在命令成功且最终读到唯一目标值（重置时为空族）才报完成。非零时立即停止分发，保留原退出码。`target` 与 `observed` 中的计数都是字符串。`verification` 描述读回与目标的关系，无法单独证明写入者身份。不要将原始标签、报告正文或身份写进事件。
+
+以初值 1、目标 2 的自增为例。
+
+| 场景 | 退出码与检查点 | observed / verification | 下一步 |
+|---|---|---|---|
+| 写后唯一值为 2 | 0 · `incremented` | `2 / confirmed` | 关联原报告，退 Plan |
+| 删除后旧标签仍在 | 非零 · `cleanup-mismatch` | `1 / mismatch` | 停止，不添加 |
+| 清理成功，添加返回 0 但仍为空 | 非零 · `write-mismatch` | `0 / mismatch` | 保留已清理事实，停止 |
+| 添加返回 0，最终读回失败 | 非零 · `readback-failed` | `unknown / unknown` | 保留清理证据，核实添加结果 |
+| 添加已生效但回执丢失，CLI 返回 7 | 7 · `add-failed` | `2 / confirmed` | `partial`，停止，按下文核实本轮归属 |
+
+重置目标为 `0`，原本已空无需删除，仍有残留不能报已清零。写命令报错时保留 `remove-failed` 或 `add-failed` 和原退出码，另看 `observed` 与 `verification`。例如删除报错但回读为空，结果为 `partial / label-cleanup-only`，即使重置目标已确认也暂停。
+
+已确认清理后若添加回读失败或添加丢回执且实读为目标，保留 `partial`，`side_effects=unknown`。此时添加可能已生效，不能断言仅清理。若清理后只剩另一计数，停止在删除步骤，保留并发写入的值。跨请求没有事务保证，不补删、不回滚。
+
+### 由 QA 按正式报告恢复
+
+1. 发生已确认 FAIL 时，在[正式报告](../templates/verify-report.md)写明计划、审查 SHA、原 K 和预期动作。先发布并核对唯一正文与评论 ID，按仓库、工单和评论 ID 关联后续结果。缺页、缺 ID、同轮重复报告或内容矛盾均暂停。报告发布回执不明时只读核对，若用 `issue summary` 发布，沿用原摘要参数加 `--recover`，不换号重发。
+2. 仅在确定为本轮首次登记且 K 小于 3 时，QA 用 `issue retry N incr --expect K`。该参数检查起点。单独调用 `incr` 仍可自增，但脚本无法识别是否属于同一份报告。多项 FAIL 共用一次登记。仅有无法验证项时不登记。
+3. 恢复时先用 `issue get N --strict` 和 `issue retry N get` 核对原报告、交接、后续报告或重置、当前计数与归属。保留原调用记录，另记本次观察。只有证据唯一且一致、已证实本轮到达目标时才补缺失交接。交接齐全直接沿用。重复恢复不写计数。
+4. 例如已写丢回执后读到 `2`，不能仅凭这个数字推断写入者。若存在后续重置、并发改动、原值仍在但请求发送不明、清理后中断或其他歧义，暂停并交人工核对。禁止重放自增或自动清零。本轮 `2→3` 仍退 Plan，新一轮从 3 开始仍 FAIL 才按上限转 blocked。
 
 <a id="claim-receipts"></a>
 ## 认领回执与故障恢复

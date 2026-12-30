@@ -42,8 +42,10 @@
 
 统一按 SKILL.md §3.7 与 `references/integration.md` 决定出口：
 - 全部 PASS 且无确认越界：verified → 推送并核验 PR 交付 → 写回 URL/base/head/SHA 与报告 → 关闭并释放认领。未交付保持 open，不因 PASS 直接关闭；默认不自动合并。
-- 已确认 FAIL：每审查轮次只登记一次 retry，已为3则 blocked；否则退 plan 交 PM。计划/实现/环境是原因分类，不是直接写 execute 的权限。仅实现失败时 PM 可确认原计划有效后交开发，不必制造验收修订。
+- 已确认 FAIL 按 §3.7 处理。首次写计数前，先用 `issue retry N get` 核实原 K，将计划版本、审查 SHA、原 K 和目标写入本轮正式报告，严格回读并用仓库、工单和唯一评论 ID 定位。原 K 小于 3 时，同轮多项 FAIL 仅调用一次 `issue retry N incr --expect K`，结果另附在引用原报告的交接中。非零立即暂停。确认 `2→3` 的当轮仍退 Plan，只有新一轮从 3 开始仍 FAIL 才按上限转 blocked。仅实现失败时可由 PM 确认原计划有效后交开发。
 - 无法验证且无已确认 FAIL：记录缺口/恢复条件，不增加 retry、不 verified、不关闭；无法继续时 blocked 并释放认领。混合结果保留逐项事实，只为已确认 FAIL 登记本轮 retry。
+
+**恢复**。按[原报告与计数核对](../references/runtime-output.md#retry-recovery)检查原回执、当前值和后续记录。丢回执但目标已证实且归属明确，只补缺失交接。报告缺失或重复、后续重置、并发变化、清理中断或发送结果不明且未证实目标时停止。不得单靠现值、run ID 或新的审查调用认定新一轮，不重放自增、不自动重置。
 
 发布须独立授权、全套件通过、固定版本/SHA，tag 与 Release 都完成才称发布；不得修改 CHANGELOG 或实现，按集成协议交开发处理。仅本地合并保持 open；workspace finish 须确认最新上游包含分支且干净。
 
