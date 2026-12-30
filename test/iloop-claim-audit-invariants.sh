@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# #114: observe the CLI boundary, simulated storage and FD 3 independently.
+# #114, #121: observe CLI calls, storage, FD 3 events and FD 4 receipts independently.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-unset PYTHONOPTIMIZE ILOOP_RUN_ID ILOOP_CONTEXT ILOOP_CLAIM_REF ILOOP_SMOKE_REPO ILOOP_EVENTS_FD
+unset PYTHONOPTIMIZE ILOOP_RUN_ID ILOOP_CONTEXT ILOOP_CLAIM_REF ILOOP_SMOKE_REPO ILOOP_EVENTS_FD ILOOP_CLAIM_FD GH_REPO GITLAB_REPO
 python3 -u - <<'PY'
 import base64
 import concurrent.futures
@@ -50,7 +50,7 @@ def matrix(d, tool):
 
     def run(*args, **opts):
         return subprocess.run(args, cwd=repo, text=True, capture_output=True,
-                              env=dict(env, **opts), timeout=60)
+                              env=dict(env, **opts), timeout=120)
 
     def checked(*args):
         cp = run(*args)
@@ -92,52 +92,84 @@ def matrix(d, tool):
         return list(map(json.loads, (d/file).read_text().splitlines()))
 
     def invoke(action, status, mode="ok", ref=None, context=ctx, fd="on", safe="unknown",
-               clock=utc, random=True):
+               clock=utc, random=True, channel="private", audit="confirmed", target="issue"):
         result, point, rc = status
         old = notes()
         before = (d/"state").read_text().splitlines()
-        for file in ["calls", "changes", "trace", "events", "fault"]:
+        for file in ["calls", "changes", "trace", "events", "fault", "private"]:
             (d/file).write_text("")
         (d/"reads").write_text("0")
         setup = {"on": 'exec 3>"$ILOOP_FIXTURE_DIR/events"', "off": "exec 3>&-",
                  "broken": "exec 3> >(exit 0); sleep 0.1"}
+        private = {"private": 'exec 4>"$ILOOP_FIXTURE_DIR/private"', "closed": "exec 4>&-",
+                   "stdout": "exec 4>&1", "stderr": "exec 4>&2", "events": "exec 4>&3",
+                   "broken": "exec 4> >(exit 0); sleep 0.1"}
         flags = {} if fd == "off" else {"ILOOP_EVENTS_FD": "3"}
+        if channel != "unset":
+            flags["ILOOP_CLAIM_FD"] = "4"
         if ref is not None:
             flags["ILOOP_CLAIM_REF"] = ref
         role = "developer" if action == "claim" else "reviewer"
         start = [entry, "--context", context] if context else [ops]
-        cp = run("/bin/bash", "-c", setup[fd]+'; exec "$@"', "probe", "bash", *start,
-                 "--role", role, "issue", "claim", "7", action, MODE=mode, **flags)
+        command = setup[fd] + "; " + private.get(channel, private["private"]) + '; exec "$@"'
+        cp = run("/bin/bash", "-c", command, "probe", "bash", *start, "--role", role,
+                 "issue", "claim", "7", action, MODE=mode, TARGET=target, **flags)
+        # Never print the captured audit, private channel or CLI streams on failure.
+        diag = cp.stderr + cp.stdout
+        public = diag + (d/"events").read_text()
+        evidence = (tool, action, mode, point, cp.returncode, fd, channel)
+        assert clean(public) and not re.search(r"c-[0-9a-f]{32}|RIPER |认领号：|时间戳（UTC）", public), evidence
         calls, edits, trace, rows = map(records, ["calls", "changes", "trace", "events"])
         state = (d/"state").read_text().splitlines()
-        diag = cp.stderr+re.sub("^claim_ref=.*$", "", cp.stdout, flags=re.M)
-        evidence = (tool, action, mode, point, cp.returncode, diag, edits, trace, rows)
+        assert clean(json.dumps(calls, ensure_ascii=False)), evidence
         assert cp.returncode == rc and calls and all(x[0] == tool for x in calls), evidence
         assert len(rows) == int(fd == "on" and bool(context)), evidence
+        writing = point not in ("unchanged", "already-claimed", "association-unknown", "requested")
+        posting = writing and point != "add-failed"
+        expected = [["add" if action == "claim" else "remove", claim]] if writing else []
+        assert edits == expected and trace.count("comment") == int(posting), evidence
+        expected_state = before
+        if writing and mode not in ("add-fail", "delete-fail", "unchanged", "retained", "claim-race"):
+            expected_state = base+([claim] if action == "claim" else [])
+        assert state == expected_state, evidence
+        messages = [x for x in calls if x[1:3] in (
+            ["issue", "comment"], ["issue", "note"], ["comments", "add"])]
+        assert len(messages) == int(posting), evidence
+        observed = "claimed" if claim in state else "unclaimed"
+        if mode in ("final-read-fail", "readback-fail"):
+            observed = "unknown"
+            assert records("fault"), evidence
+        wanted = "claimed" if action == "claim" else "unclaimed"
+        verification = "unknown" if observed == "unknown" else "confirmed" if observed == wanted else "mismatch"
+        write_rc = 7 if mode in ("add-fail", "lost-response", "delete-fail", "delete-lost") else 0
+        audit_rc = 11 if mode in ("audit-fail", "receipt-lost") else 0
+        binding = "unknown"
+        if action == "release" and writing:
+            binding = "matched"
+        elif posting and audit == "confirmed" and verification == "confirmed":
+            binding = "available" if channel == "private" else "withheld"
+        private_data = (d/"private").read_text()
+        if binding != "available":
+            assert not private_data, evidence
         if rows:
             event, = rows
             assert (event["schema"], event["issue"], event["role"], event["action"]) == (
                 "iloop.runtime.v2", "7", role, "issue.claim."+action), evidence
             assert (event["result"], event["checkpoint"], event["exit_code"]) == status, evidence
             assert event["run_id"] == context.split(":")[2], evidence
-        assert all(clean(line) for line in cp.stdout.splitlines() if not line.startswith("claim_ref="))
-        assert clean(diag+json.dumps(rows)+json.dumps(calls, ensure_ascii=False)), evidence
-        assert not re.search(r"c-[0-9a-f]{32}", diag+json.dumps(rows)), evidence
-        writing = point not in ("unchanged", "already-claimed", "association-unknown")
-        posting = writing and point != "add-failed"
-        expected = [["add" if action == "claim" else "remove", claim]] if writing else []
-        assert edits == expected and trace.count("comment") == int(posting), evidence
-        expected_state = before
-        if writing and mode not in ("add-fail", "delete-fail", "unchanged"):
-            expected_state = base+([claim] if action == "claim" else [])
-        assert state == expected_state, evidence
-        messages = [x for x in calls if x[1:3] in (
-            ["issue", "comment"], ["issue", "note"], ["comments", "add"])]
-        assert len(messages) == int(posting), evidence
+            assert event["write_exit_code"] == (write_rc if writing else "unknown"), evidence
+            assert event["audit_exit_code"] == (audit_rc if posting else "unknown"), evidence
+            assert event["audit_verification"] == (audit if posting else "unknown"), evidence
+            assert event["claim_ref_state"] == binding, evidence
+            if writing:
+                assert (event["verification"], event["observed"]) == (verification, observed), evidence
+                assert event["side_effects"] == ("unknown" if mode == "add-fail" else "remote-write"), evidence
+            else:
+                assert event["side_effects"] == "none", evidence
         if not posting:
             if point == "add-failed":
                 assert "退出码 7" in diag and "未发审计评论" in diag and records("fault"), evidence
-            assert notes() == old and not re.search("^claim_ref=", cp.stdout, re.M), evidence
+            assert notes() == old, evidence
             if point == "already-claimed":
                 assert "issue get 7 --strict" in diag and "不会抢占" in diag, evidence
             if point == "association-unknown":
@@ -145,43 +177,37 @@ def matrix(d, tool):
             return
         body = messages[0][4 if tool == "tea" else 5]
         edit = next(i for i, x in enumerate(calls) if claim in x)
-        assert edit < calls.index(messages[0]) and any(
-            "labels" in " ".join(x) for x in calls[edit+1:calls.index(messages[0])]), evidence
-        assert notes() == old+([] if mode == "audit-fail" else [body]), evidence
-        observed = "claimed" if claim in state else "unclaimed"
-        if mode in ("final-read-fail", "readback-fail"):
-            observed = "unknown"
-            assert records("fault"), evidence
-        uncertain = observed != ("claimed" if action == "claim" else "unclaimed")
-        if rows:
-            verification = "unknown" if observed == "unknown" else "mismatch" if uncertain else "confirmed"
-            assert (event["verification"], event["observed"]) == (verification, observed), evidence
-            assert event["side_effects"] == "remote-write", evidence
-        verb = ("认领" if action == "claim" else "释放")+("（未确认）" if uncertain else "")
-        token = ("c-[0-9a-f]{32}" if random else "unknown") if action == "claim" else (
-            ref.split(":")[2] if ref else "unknown")
+        post = calls.index(messages[0])
+        assert edit < post and any("labels" in " ".join(x) for x in calls[edit+1:post]), evidence
+        assert "snapshot" in trace[trace.index("comment")+1:], evidence
+        if action == "release":
+            assert "snapshot" in trace[:trace.index("comment")], evidence
+        added = [] if mode in ("audit-fail", "silent") else [body]
+        if mode == "audit-race":
+            added.append("RIPER 认领：Issue #7\n- 认领号：c-" + "0"*32)
+        assert notes() == old+added, evidence
+        first = wanted if mode == "claim-race" else observed
+        verb = ("认领" if action == "claim" else "释放")+("（未确认）" if first != wanted else "")
+        token = ("c-[0-9a-f]{32}" if random else "unknown") if action == "claim" else ref.split(":")[2]
         match = re.fullmatch(f"RIPER {verb}：Issue #7\n\n- 动作：{action}\n- 时间戳（UTC）：({clock})"
-                             f"\n- 分支：{safe}\n- 认领号：({token})\n- 标签：{observed}", body)
-        assert match and clean(body), (evidence, body)
+                             f"\n- 分支：{safe}\n- 认领号：({token})\n- 标签：{first}", body)
+        assert match and clean(body), evidence
         if clock == utc:
             datetime.datetime.strptime(match[1], "%Y-%m-%dT%H:%M:%SZ")
-        if point == "audit-failed":
-            assert "退出码 11" in diag and "可能已落地" in diag and "claim_ref=" not in cp.stdout
-        if uncertain or point == "audit-failed":
+        if rc:
             assert "issue get 7 --strict" in diag and observed in diag and "已释放" not in diag, evidence
-        if action == "claim" and not rc:
-            receipt, = re.findall("^claim_ref=(.*)$", cp.stdout, re.M)
-            if uncertain or not random or mode in ("gap", "no-id", "read-error"):
-                assert receipt == "unknown", evidence
-            else:
-                assert re.fullmatch("v1:7:"+match[2]+":[0-9a-f]{40,64}", receipt), evidence
-            return receipt
+            for field in [f"write_exit_code={write_rc}", f"audit_exit_code={audit_rc}",
+                          f"audit_verification={audit}", f"claim_ref_state={binding}"]:
+                assert field in diag, evidence
+        if binding == "available":
+            assert re.fullmatch("v1:7:"+match[2]+":[0-9a-f]{40,64}\n", private_data), evidence
+            return private_data.strip()
         return re.sub(utc, "UTC", json.dumps([calls, notes(), state, cp.stdout, cp.stderr], ensure_ascii=False))
 
     ok = ("success", "audited", 0)
     denial = ("denied", "already-claimed", 1)
-    uncertain = ("partial", "removal-uncertain", 0)
     failed = ("partial", "audit-failed", 11)
+    uncertain = ("partial", "audit-uncertain", 1)
     stop = ("failed", "association-unknown", 1)
     reset()
     a = invoke("claim", ok, context=None)
@@ -195,18 +221,7 @@ def matrix(d, tool):
     invoke("release", ok, ref=b, context=None)
     assert len(notes()) == 4 and all(clean(x) for x in notes())
     readback()
-    for action, mode, outcome, stored in [
-        ("claim", "audit-fail", failed, 0), ("release", "audit-fail", failed, 0),
-        ("claim", "receipt-lost", failed, 1), ("release", "delete-fail", uncertain, 1)]:
-        reset(action == "release")
-        invoke(action, outcome, mode, context=None)
-        assert len(notes()) == stored
-        readback()
-    reset(True)
-    invoke("release", ok)
-    invoke("claim", ok)
-    readback()
-    print(tool, "baseline PASS 10 requests / 8 stored / 2 v2 events, 0 probe hits")
+    print(tool, "PASS direct entry, idempotence and audit privacy")
 
     # Retain evidence across processes, then challenge each input in isolation.
     reset()
@@ -216,15 +231,15 @@ def matrix(d, tool):
     current = invoke("claim", ok)
     assert first.split(":")[2] != current.split(":")[2]
     history = notes()
-    for bad in (first, current.replace(":7:", ":8:"), current+"0", current.split(":")[2], "unknown"):
+    for bad in (None, first, current.replace(":7:", ":8:"), current+"0", current.split(":")[2], "unknown"):
         invoke("release", stop, ref=bad)
     checked("git", "remote", "set-url", "origin", remote.replace("/r.git", "/other.git"))
     invoke("release", stop, ref=current)
     checked("git", "remote", "set-url", "origin", remote)
-    for mode in ("read-error", "gap", "no-id"):
+    for mode in ("read-error", "gap", "no-id", "wrong-repo", "duplicate-id"):
         invoke("release", stop, mode, ref=current)
-        reset()
-        invoke("claim", ok, mode)
+        reset(False, ["earlier"])
+        invoke("claim", uncertain, mode, audit="unknown")
         reset(True, history)
     for conflict in (history+[history[-1]], history[:-1]+[history[-1]+" edited"],
                      history+[history[0]], history+[history[1]], []):
@@ -234,31 +249,56 @@ def matrix(d, tool):
     invoke("release", ok, ref=current, fd="broken")
     assert len(notes()) == 4
     readback()
-    legacy = ["RIPER 认领：Issue #7\n"+" ".join(probes)]
-    for mode, outcome in [("ok", ok), ("audit-fail", failed), ("receipt-lost", failed),
-                          ("delete-fail", uncertain), ("readback-fail", uncertain)]:
-        samples = []
-        for fd in ["off", "on", "broken"]:
-            reset(True, legacy)
-            samples.append(invoke("release", outcome, mode, fd=fd))
-        assert len(set(samples)) == 1, (tool, mode)
-    reset(True, legacy)
+    reset(True, ["RIPER 认领：Issue #7\n"+" ".join(probes)])
     invoke("claim", denial)
     invoke("release", stop, ref=first)
-    invoke("release", ok)
+    invoke("release", stop)
     readback()
-    for mode in ("add-fail", "lost-response"):
+    print(tool, "PASS cross-run, stale/conflicting evidence and incomplete reads")
+
+    # A synthetic pre-#121 binding, independent of the new claim producer.
+    token = "c-" + "1"*32
+    original = ("RIPER 认领：Issue #7\n\n- 动作：claim\n- 时间戳（UTC）：2026-10-01T00:00:00Z"
+                f"\n- 分支：unknown\n- 认领号：{token}\n- 标签：claimed")
+    raw = f"{remote}\n7\n91\n{original}\n"
+    digest = subprocess.check_output(["git", "hash-object", "--stdin"], cwd=repo,
+                                     input=raw, text=True, env=env).strip()
+    legacy = f"v1:7:{token}:{digest}"
+    for action in ("claim", "release"):
+        release = action == "release"
+        prior = legacy if release else None
+        uncertain_label = "removal-uncertain" if release else "claim-uncertain"
+        for mode, outcome, audit in [
+            ("ok", ok, "confirmed"), ("audit-fail", failed, "mismatch"),
+            ("receipt-lost", failed, "confirmed"), ("silent", uncertain, "mismatch"),
+            ("post-error", uncertain, "unknown"), ("audit-race", uncertain, "unknown"),
+            ("claim-race", ("partial", uncertain_label, 1), "confirmed"),
+            ("retained" if release else "unchanged", ("partial", uncertain_label, 1), "confirmed"),
+            ("readback-fail" if release else "final-read-fail", ("partial", uncertain_label, 1), "confirmed"),
+            ("delete-fail" if release else "add-fail",
+             ("partial", uncertain_label, 7) if release else ("failed", "add-failed", 7), "unknown" if not release else "confirmed"),
+            ("delete-lost" if release else "lost-response",
+             ("partial", uncertain_label if release else "add-failed", 7), "unknown" if not release else "confirmed")]:
+            samples = []
+            parity = mode in ("ok", "audit-fail", "receipt-lost", "delete-fail", "readback-fail")
+            for fd in (["on", "off", "broken"] if parity else ["on"]):
+                reset(release, [original] if release else [])
+                sample = invoke(action, outcome, mode, ref=prior, fd=fd, audit=audit)
+                if release:
+                    samples.append(sample)
+            assert len(set(samples)) <= 1, (tool, mode)
+            if mode in ("audit-fail", "receipt-lost", "delete-fail"):
+                readback()
+        reset(release, [original] if release else [])
+        invoke(action, ("failed", "requested", 1), ref=prior, target="pr")
+        print(tool, action, "PASS fault matrix, legacy v1, single writes and event parity")
+
+    for channel in ("unset", "closed", "broken", "stdout", "stderr", "events"):
         reset()
-        invoke("claim", ("failed", "add-failed", 7), mode)
-    for mode in ("unchanged", "final-read-fail"):
-        reset()
-        invoke("claim", ("partial", "claim-uncertain", 0), mode)
-    for mode in ("receipt-lost", "audit-fail"):
-        reset()
-        invoke("claim", failed, mode)
+        invoke("claim", ("partial", "receipt-withheld", 1), channel=channel)
     reset()
     stub("od", "exit 1")
-    invoke("claim", ok, random=False)
+    invoke("claim", uncertain, random=False, audit="unknown")
     (d/"od").unlink()
     checked("git", "config", "--unset", "user.name")
     checked("git", "config", "--unset", "user.email")

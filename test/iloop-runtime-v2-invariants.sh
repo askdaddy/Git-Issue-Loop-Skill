@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # #113. Offline black-box checks. No real CLI, token or workspace mutation.
 set -euo pipefail
-unset PYTHONOPTIMIZE ILOOP_CLAIM_REF ILOOP_RUN_ID ILOOP_EVENTS_FD ILOOP_CONTEXT ILOOP_SMOKE_REPO
+unset PYTHONOPTIMIZE GH_REPO GITLAB_REPO ILOOP_CLAIM_FD ILOOP_CLAIM_REF ILOOP_RUN_ID ILOOP_EVENTS_FD ILOOP_CONTEXT ILOOP_SMOKE_REPO
 cd "$(dirname "$0")/.."
 python3 -u - <<'PY'
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import permutations
 import json
 import os
@@ -34,6 +34,7 @@ def fixture(d, tool="gh"):
     repo.mkdir(parents=True)
     env = dict(os.environ, ILOOP_FIXTURE_DIR=str(d), REPO=str(repo), PYTHONDONTWRITEBYTECODE="1",
                PATH=str(d)+os.pathsep+os.environ["PATH"], GIT_EXE=shutil.which("git"),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                ENTRY=entry, OPS=ops, OLD="riper-plan", TARGET="issue", MODE="ok")
     for cmd in [["init", "-q"], ["checkout", "-qb", "riper/7"],
                 ["remote", "add", "origin", f"https://{hosts[tool]}/o/r.git"],
@@ -257,10 +258,86 @@ def retry_cases(d, tool, labels, state, issue):
     print(tool, "#120 PASS 1->2 lost response rc=7, two read-only recoveries, stale K rejected, 2->3, cap")
 
 
-def matrix(d, tool):
+def writes(d, tool, env, invoke):
+    """#121 Q1/Q2. Compare CLI attempts, durable state, visible diagnostics and events."""
+    channels = ("off", "fd", "closed", "readonly", "broken", "on")
+    closed, notes = d/"closed", d/"notes"
+    close, comment = ["issue", "close", "7"], ["issue", "comment", "7", secret+"\nC92\nEND"]
+    reads = ["snapshot"] if tool == "glab" else ["header", "snapshot"]
+
+    def checked(args, mode, original, verification, observed="unknown", channel="on"):
+        confirmed = verification == "confirmed"
+        rc = original or int(not confirmed)
+        trial = invoke(args, mode=mode, channel=channel, rc=rc, write_exit_code=original,
+                       result="success" if not rc else "partial" if confirmed or not original else "failed",
+                       checkpoint="write-checked" if rc else "verified", verification=verification,
+                       observed=observed, side_effects="remote-write" if confirmed else "unknown")
+        out, err, _, _, edits = trial
+        assert not out and not edits, (tool, mode)
+        if rc:
+            assert f"write_exit_code={original}" in err and f"verification={verification}" in err
+        return trial
+
+    assert not invoke(close, role="developer", rc=1, result="denied", rule="ROLE-001",
+                      write_exit_code="unknown")[2] and not closed.exists()
+    for verb in (("issues", "issue") if tool == "tea" else ("issue",)):
+        env["TEA_CLOSE"] = verb
+        help_count = (1 if verb == "issues" else 2) if tool == "tea" else 0
+        for mode, original, observed, changed in [
+            ("ok", 0, "closed", True), ("close-fail", 11, "open", False),
+            ("receipt-lost", 11, "closed", True), ("silent", 0, "open", False),
+            ("reopened", 0, "open", False), ("read-error", 0, "unknown", True),
+            ("wrong-repo", 0, "unknown", True), ("wrong-ticket", 0, "unknown", True),
+            ("missing-state", 0, "unknown", True)]:
+            verification = {"open": "mismatch", "closed": "confirmed", "unknown": "unknown"}[observed]
+            trials = []
+            for channel in (channels if mode in ("ok", "receipt-lost") else ("on",)):
+                closed.unlink(missing_ok=True)
+                trial = checked(close, mode, original, verification, observed, channel)
+                calls, trace = trial[2:4]
+                assert closed.exists() == changed, (tool, mode)
+                assert trace == ["help"]*help_count + ["close", "close-state"], (tool, mode, trace)
+                attempts = [c[1:4] for c in calls if c[2:3] == ["close"] and "--help" not in c]
+                assert attempts == [[verb, "close", "7"]], (tool, mode, attempts)
+                trials.append(trial)
+            assert all(t == trials[0] for t in trials), (tool, mode)
+        print(tool, "#121 Q1 PASS", verb, "close-fail/receipt-lost attempts 1/1, state and exit checked")
+    if tool == "tea":
+        env["TEA_CLOSE"] = "unsupported"
+        closed.unlink(missing_ok=True)
+        assert invoke(close, rc=1, write_exit_code="unknown", result="failed")[3] == ["help", "help"]
+        assert not closed.exists()
+
+    # Same text already exists. A second body alone never proves which write landed.
+    initial = [comment[-1]]
+    notes.write_text(json.dumps(initial))
+    env["TARGET"] = "pr"
+    assert not invoke(comment, rc=1, write_exit_code="unknown")[3]
+    assert json.loads(notes.read_text()) == initial
+    env["TARGET"] = "issue"
+    for mode, original, verification in [
+        ("ok", 0, "confirmed"), ("nonzero-id", 11, "confirmed"), ("silent", 0, "mismatch"),
+        ("receipt-lost", 11, "unknown"), ("audit-fail", 11, "unknown"), ("edited", 0, "mismatch"),
+        ("wrong-id", 0, "mismatch"), ("missing-receipt", 0, "unknown"), ("wrong-url", 0, "unknown"),
+        ("read-error", 0, "unknown"), ("wrong-repo", 0, "unknown"), ("gap", 0, "unknown"),
+        ("no-id", 0, "unknown"), ("duplicate-id", 0, "unknown")]:
+        trials = []
+        for channel in (channels if mode in ("ok", "receipt-lost") else ("on",)):
+            notes.write_text(json.dumps(initial))
+            trial = checked(comment, mode, original, verification, channel=channel)
+            assert trial[3] == ["comment"] + reads, (tool, mode, trial[3])
+            added = [] if mode in ("silent", "audit-fail") else ["competing edit" if mode == "edited" else comment[-1]]
+            assert json.loads(notes.read_text()) == initial + added, (tool, mode)
+            trials.append(trial)
+        assert all(t == trials[0] for t in trials), (tool, mode)
+    print(tool, "#121 Q2 PASS one send, ID + counted snapshot, same text, concurrent edit, six FD modes")
+
+
+def matrix(d, tool, check_writes=False):
     env = fixture(d, tool)
     ctx = run(env, "bash", entry, "start", "7", check=True).stdout.strip()
     total = 0
+    receipt = ""
 
     def labels(*values):
         (d/"state").write_text("".join(v+"\n" for v in values))
@@ -271,7 +348,7 @@ def matrix(d, tool):
         return (d/"state").read_text().splitlines()
 
     def invoke(args, role="reviewer", mode="ok", rc=0, context=ctx, channel="on", **expected):
-        nonlocal total
+        nonlocal total, receipt
         total += 1
         for name in ("calls", "events", "changes", "trace", "fault"):
             (d/name).write_text("")
@@ -289,7 +366,20 @@ def matrix(d, tool):
         if channel == "direct":
             argv = ["/bin/bash", ops, "--role", role, *args]
         redirect = setup["on" if channel == "direct" else channel]
+        if args[:2] == ["issue", "claim"]:
+            if args[3] == "claim":
+                opts["ILOOP_CLAIM_FD"] = "4"
+                redirect += '; exec 4>"$ILOOP_FIXTURE_DIR/private-ref"'
+            elif args[3] == "release":
+                opts["ILOOP_CLAIM_REF"] = receipt
         cp = run(opts, "/bin/bash", "-c", redirect+'; exec "$@"', "probe", *argv)
+        if args[:2] == ["issue", "claim"] and args[3] == "claim" and not cp.returncode:
+            receipt = (d/"private-ref").read_text().strip()
+            assert re.fullmatch("v1:7:c-[0-9a-f]{32}:[0-9a-f]{40}", receipt)
+        if args[1] in ("claim", "close", "comment", "summary", "push", "pr-create"):
+            visible = cp.stdout + cp.stderr + (d/"events").read_text()
+            assert not re.search(r"FAKE_PRIVATE|secret[.]invalid|/home/private|v1:7:|c-[0-9a-f]{32}",
+                                 visible), (tool, args[:2], mode, "payload exposed")
         events, calls = records(d, "events"), records(d, "calls")
         trace, changes = records(d, "trace"), records(d, "changes")
         evidence = (tool, args, mode, cp.returncode, cp.stderr, trace, changes, events)
@@ -314,6 +404,11 @@ def matrix(d, tool):
     def issue(action, value, *more, **opts):
         return invoke(["issue", action, "7", value, *more], **opts)
 
+    if check_writes:
+        writes(d, tool, env, invoke)
+        assert not any(p.name != ".git" for p in (d/"repo").iterdir())
+        return
+
     for stage in ("riper-review", "riper-blocked"):
         labels("riper-plan")
         issue("status", stage, role="developer", target=stage, verification="confirmed",
@@ -335,27 +430,32 @@ def matrix(d, tool):
     labels()
     issue("claim", "get", observed="unclaimed", verification="confirmed")
     claim_reads = ["snapshot"] if tool == "glab" else ["header", "snapshot"]
-    assert issue("claim", "claim", checkpoint="audited")[3] == ["comment"] + claim_reads
+    assert issue("claim", "claim", checkpoint="audited", claim_ref_state="available",
+                 audit_verification="confirmed")[3] == ["comment"] + claim_reads
     assert state() == ["riper-claimed"]
     issue("claim", "claim", rc=1, result="denied", checkpoint="already-claimed")
-    issue("claim", "release", mode="delete-fail", result="partial", checkpoint="removal-uncertain")
+    issue("claim", "release", mode="delete-fail", rc=7, write_exit_code=7,
+          result="partial", checkpoint="removal-uncertain")
     assert state() == ["riper-claimed"]
+    labels()
+    issue("claim", "claim", checkpoint="audited")
     issue("claim", "release", mode="audit-fail", rc=11, result="partial", checkpoint="audit-failed")
     assert state() == []
     assert issue("claim", "release", checkpoint="unchanged")[3:] == ([], [])
+    receipt = ""
     issue("claim", "claim", mode="audit-fail", rc=11, result="partial", checkpoint="audit-failed")
     assert state() == ["riper-claimed"]
-    assert issue("claim", "release", checkpoint="audited")[3] == ["comment"]
+    assert issue("claim", "release", rc=1, checkpoint="association-unknown")[3:] == ([], [])
+    assert state() == ["riper-claimed"]
+    labels()
+    (d/"notes").write_text("[]")
+    issue("claim", "claim", checkpoint="audited")
+    assert issue("claim", "release", checkpoint="audited", claim_ref_state="matched")[3] == (
+        claim_reads + ["comment"] + claim_reads)
     assert state() == []
     issue("claim", "claim", mode="add-fail", rc=7, result="failed", checkpoint="add-failed")
     assert state() == [] and not records(d, "trace")
     retry_cases(d, tool, labels, state, issue)
-    close = ["issue", "close", "7"]
-    invoke(close, role="developer", rc=1, result="denied", rule="ROLE-001")
-    invoke(close, mode="close-fail", rc=11, result="failed", rule="unknown")
-    assert not (d/"closed").exists() and "close" in records(d, "trace")
-    invoke(close, checkpoint="returned", verification="unknown")
-    assert (d/"closed").exists()
 
     labels("riper-verified")
     push = ["integration", "push", "7"]
@@ -364,10 +464,12 @@ def matrix(d, tool):
     view = ["integration", "pr-view", "81"]
     for cmd in (push, listing, create):
         invoke(cmd, role="developer", rc=1, rule="ROLE-001", result="denied")
-    assert invoke(push, checkpoint="returned")[3] == ["push"]
+    assert invoke(push, checkpoint="verified", verification="confirmed")[3] == ["push"]
     assert invoke(listing, checkpoint="empty")[3] == ["list"]
     invoke(listing, mode="query-fail", rc=11, checkpoint="query-failed", result="failed")
-    assert invoke(create, checkpoint="returned", issue="7", pr="unknown")[3] == ["create"]
+    expected = (dict(checkpoint="write-checked", rc=1, verification="unknown", result="partial")
+                if tool == "tea" else dict(checkpoint="verified", verification="confirmed", result="success"))
+    assert invoke(create, issue="7", pr="81", write_exit_code=0, **expected)[3] == ["create", "view"]
     assert (d/"pr").exists()
     assert invoke(listing, checkpoint="rows")[0].endswith("\n\n")
     assert invoke(view, checkpoint="read", issue="7", pr="81")[3] == ["view"]
@@ -376,7 +478,7 @@ def matrix(d, tool):
 
     def send(text, **opts):
         return issue("summary", "2", text, **opts)
-    body = "# Handoff\n\n[script-observed] proof\n[unverified] pending"
+    body = "# Handoff\n\n[script-observed] "+secret+"\n[unverified] pending"
     marker = "<!-- iloop-summary run_id="+ctx.split(":")[2]+" node=2 -->"
     valid = marker+"\n"+body
     if tool == "tea":
@@ -407,6 +509,11 @@ def matrix(d, tool):
         assert send(body, mode="post-error", rc=1, checkpoint="receipt-uncertain")[3] == reads+["comment"]+reads
         assert issue("summary", "2", body, "--recover", checkpoint="reused")[3] == reads
         assert issue("summary", "3", body, checkpoint="published")[3] == reads+["comment"]+reads
+        for mode in ("silent", "edited"):
+            (d/"notes").write_text("[]")
+            assert send(body, mode=mode, rc=1, checkpoint="receipt-uncertain")[3] == reads+["comment"]+reads
+            assert json.loads((d/"notes").read_text()) == ([] if mode == "silent" else ["competing edit"])
+            assert issue("summary", "2", body, "--recover", rc=1)[3] == reads
         # Switching capture off must not skip either snapshot or alter a
         # remote write, even when the response was lost.
         attempts = []
@@ -420,26 +527,21 @@ def matrix(d, tool):
         assert send(body, context="v2:7:unknown:unknown", rc=2)[2] == []
         print(tool, "PASS Q4 three historical positions, conflict/partial reads, receipt lost", trace)
 
-    for mode in ("ok", "receipt-lost"):
-        trials = []
-        for channel in ("off", "fd", "closed", "readonly", "broken", "on"):
-            (d/"notes").write_text("[]")
-            result = issue("comment", secret, mode=mode, channel=channel, rc=0 if mode=="ok" else 11)
-            assert result[3] == ["comment"] and json.loads((d/"notes").read_text()) == [secret]
-            trials.append(result)
-        assert all(t == trials[0] for t in trials), trials
     assert not any(p.name != ".git" for p in (d/"repo").iterdir())
-    print(tool, "PASS Q3/Q5", total, "calls, actions, state, denial, six FD modes, no payloads")
+    print(tool, "PASS Q3/Q5", total, "calls, actions, state, denial, no payloads")
 
 
 with TemporaryDirectory() as temp:
     tmp = Path(temp)
-    with ThreadPoolExecutor(4) as pool:
-        jobs = [pool.submit(matrix, tmp/tool, tool) for tool in hosts]
-        jobs.append(pool.submit(lifecycle, tmp))
-        errors = [job.exception() for job in jobs if job.exception()]
-        for error in errors:
-            print("fixture failure", error)
+    with ThreadPoolExecutor(3) as pool:
+        jobs = [pool.submit(matrix, tmp/(tool+"-writes"), tool, True) for tool in hosts]
+        jobs.extend(pool.submit(matrix, tmp/tool, tool) for tool in hosts)
+        errors = []
+        for job in as_completed(jobs):
+            if job.exception():
+                errors.append(job.exception())
+                print("fixture failure", job.exception())
         if errors:
             raise errors[0]
+    lifecycle(tmp)
 PY

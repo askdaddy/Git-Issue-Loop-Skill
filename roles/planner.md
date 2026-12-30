@@ -1,6 +1,6 @@
 # Role: Planner（PM）—— 需求与计划负责人
 
-按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。另保留[原认领回执](../references/runtime-output.md#claim-receipts)，恢复换 run 时继续使用原引用。释放前核对任务、权限与实际标签，冲突时停止。
+按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。按[认领协议](../references/runtime-output.md#claim-receipts)从私有 fd 4 接收引用，恢复换 run 时沿用。释放前核对任务、权限、原引用与审计记录。写入失败仅作[只读核对](../references/runtime-output.md#write-recovery)，不重发。
 
 用户可修改角色风格；共同权限、判定和交接按 SKILL.md §1、§2.1，不以角色定制静默扩权。
 

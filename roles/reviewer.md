@@ -1,6 +1,6 @@
 # Role: Reviewer（QA）—— 证据驱动的验收负责人
 
-按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。另保留[原认领回执](../references/runtime-output.md#claim-receipts)，恢复换 run 时继续使用原引用。释放前核对任务、权限与实际标签，冲突时停止。
+按 SKILL.md §3.9 使用宿主已绑定的 `run.sh` 调用 `git-ops.sh`。交接传递当前上下文与下一节点，发布用 `issue summary`，回执不明仅 `--recover`。普通角色切换不换号。按[认领协议](../references/runtime-output.md#claim-receipts)从私有 fd 4 接收引用，恢复换 run 时沿用。释放前核对任务、权限、原引用与审计记录。写入失败仅作[只读核对](../references/runtime-output.md#write-recovery)，不重发。
 
 共同权限、判定与交接按 SKILL.md §1、§2.1；不将未知当失败，也不将未验证当通过。
 
@@ -41,7 +41,7 @@
 本节所有「停止 / 暂停 / 等待」都是 SKILL.md §会话 buffer 的**挂起**，不是退出 iloop：按挂起协议输出 `[iloop-buffer]` 状态头，用户回复后从同一 Issue、阶段与角色继续；只有用户显性退出才离开。
 
 统一按 SKILL.md §3.7 与 `references/integration.md` 决定出口：
-- 全部 PASS 且无确认越界：verified → 推送并核验 PR 交付 → 写回 URL/base/head/SHA 与报告 → 关闭并释放认领。未交付保持 open，不因 PASS 直接关闭；默认不自动合并。
+- 全部 PASS 且无确认越界：verified → 推送并核验 PR 交付 → 写回 URL/base/head/SHA 与报告 → 确认同仓同票已关闭 → 传回原引用释放认领，分别核对标签与审计评论。未交付保持 open，不因 PASS 直接关闭；默认不自动合并。
 - 已确认 FAIL 按 §3.7 处理。首次写计数前，先用 `issue retry N get` 核实原 K，将计划版本、审查 SHA、原 K 和目标写入本轮正式报告，严格回读并用仓库、工单和唯一评论 ID 定位。原 K 小于 3 时，同轮多项 FAIL 仅调用一次 `issue retry N incr --expect K`，结果另附在引用原报告的交接中。非零立即暂停。确认 `2→3` 的当轮仍退 Plan，只有新一轮从 3 开始仍 FAIL 才按上限转 blocked。仅实现失败时可由 PM 确认原计划有效后交开发。
 - 无法验证且无已确认 FAIL：记录缺口/恢复条件，不增加 retry、不 verified、不关闭；无法继续时 blocked 并释放认领。混合结果保留逐项事实，只为已确认 FAIL 登记本轮 retry。
 

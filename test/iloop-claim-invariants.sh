@@ -11,6 +11,7 @@
 #   - claiming leaves the priority / status families untouched.
 # Run from repository root: bash test/iloop-claim-invariants.sh
 set -euo pipefail
+unset ILOOP_CLAIM_FD ILOOP_CLAIM_REF ILOOP_CONTEXT ILOOP_EVENTS_FD GH_REPO GITLAB_REPO
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GITOPS="${ROOT}/scripts/git-ops.sh"
@@ -52,7 +53,21 @@ if [[ "${1:-} ${2:-}" == "issue list" ]]; then
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
-  num="${3:-}"; [[ -f "${GH_LABELDIR:-/dev/null}/$num" ]] && cat "${GH_LABELDIR:-/dev/null}/$num"; exit 0
+  labels="$GH_LABELDIR/$3"
+  n="$(awk '/^RIPER /{n++} END{print n+0}' "$COMMENT_LOG")"
+  case "${5:-}" in
+    number,url) echo issue ;;
+    labels)
+      if [[ "$*" == *__ILOOP_LABELS_OK__* ]]; then
+        awk 'END{print NR}' "$labels"; cat "$labels"; echo __ILOOP_LABELS_OK__
+      else cat "$labels"; fi ;;
+    number,url,comments)
+      echo "N$n"
+      awk '/^RIPER /{print "C" ++i} {print "B" $0}' "$COMMENT_LOG"
+      echo END ;;
+    *) printf 'comments:\t%s\nnumber:\t%s\n--\n' "$n" "$3" ;;
+  esac
+  exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue edit" ]]; then
   num="${3:-}"; shift 3; f="${GH_LABELDIR:-/dev/null}/$num"; mode=""
@@ -65,7 +80,7 @@ if [[ "${1:-} ${2:-}" == "issue edit" ]]; then
   esac; done; exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue comment" ]]; then
-  printf '%s\n' "$*" >> "${COMMENT_LOG:-/dev/null}"; exit 0
+  printf '%s\n' "$5" >> "$COMMENT_LOG"; exit 0
 fi
 exit 0
 STUB
@@ -83,6 +98,12 @@ printf '%s\t%s\t%s\n' 99 OPEN 'smoke issue' > "$GH_ISSUES"
 
 RC=0; OUT=""
 run() { RC=0; OUT="$( cd "$WORK/proj" && PATH="$WORK/bin:$PATH" bash "$GITOPS" "$@" 2>&1 </dev/null )" || RC=$?; }
+claim_issue() {
+  RC=0
+  ref="$(cd "$WORK/proj" && PATH="$WORK/bin:$PATH" ILOOP_CLAIM_FD=4 bash "$GITOPS" --role developer issue claim 99 claim 4>&1 >"$WORK/output" 2>&1 </dev/null)" || RC=$?
+  OUT="$(cat "$WORK/output")"
+  [[ "$ref" == v1:99:* && "$OUT" != *"v1:99:"* ]] || fail "missing or exposed receipt"
+}
 last() { grep -vE '^\[git-ops\]' <<<"$OUT" | grep -v '^$' | tail -1; }
 has_label() { grep -Fxq -- "$2" "$GH_LABELDIR/$1" 2>/dev/null; }
 
@@ -111,8 +132,8 @@ run issue claim 99 get
 [[ "$(last)" == "unclaimed" ]] && pass "claim get -> unclaimed (fresh issue)" || fail "claim get got '$(last)', want unclaimed"
 
 echo "=== (4) claim writes label + anonymous audit comment ==="
-run --role developer issue claim 99 claim
-[[ "$RC" -eq 0 ]] && pass "claim exits 0" || fail "claim rc=$RC; out=$OUT"
+claim_issue
+[[ "$RC" -eq 0 ]] && pass "claim exits 0" || fail "claim rc=$RC"
 has_label 99 riper-claimed && pass "riper-claimed label written" || fail "riper-claimed label absent"
 grep -q 'RIPER 认领' "$COMMENT_LOG" && pass "audit comment posted" || fail "no audit comment"
 if grep -Eq 'smoke-user|smoke@example.com' "$COMMENT_LOG"; then fail "Git identity in audit"; else pass "no Git identity"; fi
@@ -151,8 +172,9 @@ grep -q 'issue claim' <<<"$OUT" && pass "refusal points to issue claim subcomman
 
 echo "=== (8) release removes label + is idempotent ==="
 printf '%s\n' p2 riper-research riper-claimed > "$GH_LABELDIR/99"
-: > "$COMMENT_LOG"
 run --role reviewer issue claim 99 release
+[[ "$RC" -ne 0 ]] && has_label 99 riper-claimed && pass "missing receipt blocks release" || fail "missing receipt allowed release"
+ILOOP_CLAIM_REF="$ref" run --role reviewer issue claim 99 release
 [[ "$RC" -eq 0 ]] && pass "release exits 0" || fail "release rc=$RC"
 has_label 99 riper-claimed && fail "riper-claimed still present after release" || pass "riper-claimed removed"
 grep -q 'RIPER 释放' "$COMMENT_LOG" && pass "release comment posted" || fail "no release comment"
@@ -163,10 +185,12 @@ run issue claim 99 release
 
 echo "=== (9) claiming leaves priority / status families untouched ==="
 printf '%s\n' p2 riper-research > "$GH_LABELDIR/99"
-run --role developer issue claim 99 claim
+claim_issue
+[[ "$RC" -eq 0 ]] || fail "second claim rc=$RC"
 has_label 99 p2 && pass "priority p2 preserved through claim" || fail "priority p2 lost"
 has_label 99 riper-research && pass "status riper-research preserved through claim" || fail "status riper-research lost"
-run issue claim 99 release
+ILOOP_CLAIM_REF="$ref" run issue claim 99 release
+[[ "$RC" -eq 0 ]] || fail "second release rc=$RC"
 
 if [[ "$FAILS" -ne 0 ]]; then
   echo "RESULT FAIL count=$FAILS"

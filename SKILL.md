@@ -97,7 +97,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 1. 停止把后续消息当作 iloop 输入，恢复正常会话；不写 Issue 状态、不自动关闭、不自动发布或合并。
 2. 输出交接摘要：目标 Issue、当前阶段与角色、最后完成步骤、未完成项、认领状态、恢复方式（`/iloop <N>`）。
-3. 认领默认保留（退出 buffer ≠ 放弃 Issue）；摘要中给出 `./scripts/git-ops.sh issue claim <N> release`，仅当用户明示"退出并释放 / 放弃"时才执行释放。
+3. 认领默认保留（退出 buffer ≠ 放弃 Issue）；摘要仅说明 `issue claim <N> release` 的条件，不展示私有引用。仅当用户明示"退出并释放 / 放弃"时按 $1.2(4) 执行。
 4. 挂起在 [G] 草稿或自动挑选确认时，退出即丢弃未创建的草稿或候选，不留下 Issue。
 5. 退出后 Issue 标签仍是跨会话的事实来源；新会话需重新 `/iloop <N>` 或自然语言触发。
 6. 退出前若全局反馈待上报队列非空（`feedback.sh list`），在交接摘要之后询问一次是否按 §3.8 上报（拒绝=`dismiss`，"以后再说"=保持 pending；仅 pending 非空才询问，stdout 为 `0` 时看 stderr 的「另有 N 条」提示）。
@@ -130,7 +130,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 - **平台操作**：Issue / PR / Release 经 `scripts/git-ops.sh` 执行，禁止直接调用 `gh` / `glab` / `tea`。加载角色后的操作必须携带 `--role <当前角色>`；无角色入口仅可执行自检、标签初始化与分发所需只读命令，独立文档盘点可按需只读 `issue list` 和 `issue get <N> --strict`。不为通过权限检查伪造角色。本地 Git 读写与经授权的 tag 操作按对应阶段执行。脚本按 §1.1 权限矩阵与 §1.2 标签体系硬性校验。子命令清单：`issue list|get|comment|create|close|reopen|priority|status|retry|claim|label`、`labels init`、`guard <role> [N]`、`workspace status|start|finish`、`smoke read`、`smoke sandbox check|list|create|delete`、`smoke require-origin`、`integration push|pr-list|pr-view|pr-create|release-view|release-create`、`platform`、`doctor`。
 - **工作区隔离（并行会话必须遵守）**：一 Issue 一 worktree 一分支。开工前先 `./scripts/git-ops.sh workspace start <N>`，脚本会在**仓库外** `../.iloop-worktrees/<repo>/<N>` 建 worktree 并挂 `riper/<N>` 分支。基分支恒为 `origin/<默认分支>`，**不基于本地分支**——本地分支可能带着别的会话尚未推送的提交。已经在 linked worktree 内时**不嵌套创建**，只把当前工作区规范化到 `riper/<N>`（detached HEAD 就地挂分支并保留原提交）。收尾用 `workspace finish <N>`（仅当工作区干净且已合并进 `origin/<默认分支>`，否则拒绝清理）；推送 / PR 属集成阶段，见 references/integration.md；默认不自动合并。
 - **冒烟必须固定 origin（环境级）**：任何对真实平台执行写操作的冒烟，必须先 `smoke require-origin <fixture> <沙箱>`；该守卫的 origin 不匹配即失败，**不得回退到真实仓库**（#87 事故：fixture 临时目录被清理后 origin 回退，诊断命令改掉了真实 Issue）。只验证读取时在已有仓库运行 `smoke read [N]`，无需初始化标签。写冒烟须另获授权，按[冒烟沙箱](references/cli-setup.md#冒烟沙箱)检查清理条件，分别确认创建和删除。
-- **认领互斥（并行会话必须遵守）**：`workspace start <N>` 成功（先过同机 `riper/<N>` 分支快失败这道硬闸）后，立即 `./scripts/git-ops.sh issue claim <N> claim` 写远端认领信号（`riper-claimed` 标签 + 审计评论），使其他会话的自动挑选跳过本 Issue；若 `claim` 报告"已被认领"则**不抢占**，停下交回用户。释放在闭环终态执行（见 §3.7）。认领是尽力而为信号、非硬锁（详见 §1.2(4)）。
+- **认领互斥（并行会话必须遵守）**：`workspace start <N>` 成功（先过同机 `riper/<N>` 分支快失败这道硬闸）后，按 $1.2(4) 接好私有通道，再用 `issue claim <N> claim` 写远端认领信号（`riper-claimed` 标签 + 审计评论），使其他会话的自动挑选跳过本 Issue；若 `claim` 报告"已被认领"则**不抢占**，停下交回用户。释放在闭环终态执行（见 §3.7）。认领是尽力而为信号、非硬锁（详见 §1.2(4)）。
 - **cwd 会被宿主重置**：`workspace start` 输出的是 worktree 的**绝对路径**，宿主可能在每次工具调用后把 cwd 重置回会话起点。故后续所有仓库内命令都必须以该绝对路径为 cwd（`cd <绝对路径> && …` 前缀，或使用工具自带的工作目录参数），**不得假设 cwd 会延续**；不确定时先跑 `./scripts/git-ops.sh workspace status` 确认自己在哪个工作树、哪条分支、归属哪个 Issue。
 - **平台路由**：脚本通过 `git remote -v` 自动检测并路由到对应 CLI，Agent 无需关心托管平台差异。
 - **前置自检**：先分类调用；help 终止、仅检查更新等独立请求按入口处理，其余进入循环前先跑 `./scripts/git-ops.sh doctor`（检查运行环境 + CLI 安装 + 授权状态）。不就绪时脚本会输出安装/授权指南并 `exit 1`，Agent 必须中止循环、把指南**原样呈现给用户**，待用户完成后重跑 `doctor` 再继续；完整指南见 `references/cli-setup.md`。
@@ -266,11 +266,11 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 | `issue claim <N> release` | 三角色 | 有权释放时传回原认领引用，移除标签后记录实际结果。未认领时幂等只报告 |
 | `issue claim <N> get` | 三角色（只读） | 输出 `claimed` / `unclaimed`，供自动挑选廉价可靠读取（同构 `retry get`） |
 
-唯一入口：`./scripts/git-ops.sh issue claim <N> <claim|release|get>`。`issue label` 子命令被禁止触碰本族。标签与审计分步写入，分别核对结果。
+沿用 $3.9 绑定入口 `--role <当前角色> issue claim <N> <claim|release|get>`。`issue label` 子命令被禁止触碰本族。标签与审计分步写入，分别核对结果。
 
-**认领交接**　认领后从成功输出提取 `claim_ref=` 后的完整有效值，绑定在当前任务、仓库和工单的宿主上下文中。不要发送回执到公开评论、写入仓库或设为全局变量。交接与暂停保留引用，恢复时核对原任务和远端后沿用，不随 run 换号。授权释放时仅为该命令传 `ILOOP_CLAIM_REF="${ref:?}"`。绝不从评论、同票最近会话或其他工单复制引用。失效或冲突即停，禁止清掉引用重试。无新版引用时先严格读取并人工确认处置权。单独授权的无引用释放只能标未知。详见[认领回执协议](references/runtime-output.md#claim-receipts)。
+**认领交接**　含 #121 的源码按[私有接收示例](README_CN.md#认领交接和释放)设置 `ILOOP_CLAIM_FD=4`，用专用管道接收原始引用。禁止从标准输出取值、写入日志或仓库、设为全局变量或发到对话和评论。跨角色与暂停只在本任务内保留，恢复时核对仓库、工单和远端后沿用。授权释放时仅向该命令传 `ILOOP_CLAIM_REF="${ref:?}"`。缺引用、缺页、失效或冲突时停止并交人工核对，不能从评论重建引用或清掉保护重试。详见[认领回执协议](references/runtime-output.md#claim-receipts)。
 
-**认领时机与局限**：认领应在 `workspace start <N>` 成功（先过同机分支快失败这道硬闸）之后再写远端信号；释放在闭环终态（`riper-verified`）或转 `riper-blocked` 时执行。**陈旧认领（长时间无状态推进）只报告、不自动抢占**——抢占属影响他人工作的动作，处置权交回用户。**认领是尽力而为的信号、非硬分布式锁**：两会话可能都读到"未认领"而先后写入，真·同时竞态无法靠标签消除，同机硬闸是 workspace 的 `riper/<N>` 分支快失败。
+**认领时机与局限**：认领应在 `workspace start <N>` 成功（先过同机分支快失败这道硬闸）之后再写远端信号；研发闭环须在已交付且确认关票后释放。转 `riper-blocked` 时也须按上述规则核对原认领再释放。**陈旧认领（长时间无状态推进）只报告、不自动抢占**——抢占属影响他人工作的动作，处置权交回用户。**认领是尽力而为的信号、非硬分布式锁**：两会话可能都读到"未认领"而先后写入，真·同时竞态无法靠标签消除，同机硬闸是 workspace 的 `riper/<N>` 分支快失败。
 
 **（5）自由标签（可选，不排他）**：Agent 可自行定义用于上下文召回，如 `module/auth`、`type/bug`、`area/cli`。
 通过 `issue label <N> add|remove <标签>` 操作；脚本禁止用该子命令触碰上述受管族（优先级 / 状态 / 重试 / 认领）。
@@ -519,8 +519,8 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
   1. `./scripts/git-ops.sh --role reviewer issue status <N> riper-verified`；
   2. 评论总结闭环结论，批次或里程碑收尾时按 §0.1 复查累计变更；
   3. QA 按 [集成契约](references/integration.md) 执行 `integration push <N>`、PR 查重/创建/回读，并将 URL、base/head 与已验收提交评论回 Issue；默认不自动合并。离线或无推送权限仅本地合并仍保持 open，无法继续则报告并按权限转 blocked。
-  4. 仅在 PR 交付已确认（或有已进上游证据）后，由 QA 执行 `./scripts/git-ops.sh --role reviewer issue close <N>` 关闭 Issue（关闭权专属 QA），结束循环；
-  5. 释放认领：`./scripts/git-ops.sh issue claim <N> release`（移除 `riper-claimed` + 释放评论；闭环终态不再占用该 Issue）。
+  4. 仅在 PR 交付已确认（或有已进上游证据）后，由 QA 执行 `./scripts/git-ops.sh --role reviewer issue close <N>` 关闭 Issue 并回读同仓同票的关闭状态。
+  5. 确认关票后按 $1.2(4) 传入原引用，执行 `--role reviewer issue claim <N> release`。核实移除与释放评论后再报告闭环。
   6. 闭环终点反馈询问：`bash <Skill根>/scripts/feedback.sh list` 若待上报队列非空，向用户呈报一次并询问是否按 §3.8 上报（拒绝=`dismiss`，"以后再说"=保持 pending；仅 pending 非空才询问，stdout 为 `0` 时看 stderr 的「另有 N 条」提示）。
 - **无法验证且无已确认 FAIL**：不设置 verified、不关闭、不增加 retry；报告缺失环境/证据、已完成项与恢复条件。无法推进时由开发/QA 按权限转 blocked 并释放认领，恢复后严格重读与分发。
 - **存在已确认 FAIL**（含同时有无法验证项）时，先核实报告，再决定计数与交接。
@@ -555,6 +555,7 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 2. 暂停沿用本轮。恢复须先严格核对挂起记录、认领、远端和范围。再绑定 `bash scripts/run.sh resume N "$prior"` 的输出，节点从 1 开始。只在同一仓库、工单和任务有一致证据时引用原句柄。缺失或冲突传 `unknown`，不能按同票最近评论猜测。传递能力缺失要报告缺口。
 3. 采集默认关闭。开启需每次由宿主打开 fd 3 并设 `ILOOP_EVENTS_FD=3`。标准入口用 v2，直接调用且未绑定仍用 v1。字段及复测见[运行时输出契约](references/runtime-output.md)。
 4. 对话用绑定入口 `render NODE BODY`。写回用同一入口 `--role ROLE issue summary N NODE BODY`，只传无标记的标题和正文。复用同键同文的唯一评论。回执不明只加 `--recover` 回读，遇冲突、范围不全、未知编号或缺少评论 ID 暂停，禁止换节点重发或绕过检查。普通业务评论继续用 `issue comment`。
+5. 关票、普通评论、认领、释放、推送、创建 PR 均遵循[写后核验与只读恢复](references/runtime-output.md#write-recovery)。失败立即停止。区分 CLI 原码、实际观察和最终退出码，禁止重发或用同文猜测本次写入。
 
 Agent 在启动/分发、阶段交接、暂停、恢复、结束时按 [阶段摘要模板](templates/run-summary.md) 说明当前阶段与角色、进入依据、已完成/未完成、下一步与等待原因，区分 `[script-observed]`、`[agent-declared]` 与 `[unverified]`，并关联 `run_id`。已有业务 Issue 仅在关键节点按合理批次写回评论；无 Issue、只读候选、help 或未确认目标不写评论；不复制 spec/design/plan 全文，不建本地双写或事件日志。
 

@@ -10,6 +10,12 @@ for tool in gh glab tea curl wget; do
   cat > "$WORK/bin/$tool" <<'STUB'
 #!/usr/bin/env bash
 printf 'called\n' >> "$FEEDBACK_CALL_LOG"
+if [[ "${0##*/} $1 $2 $3" == "gh issue close 40" ]]; then
+  printf 'close\n' >> "$FEEDBACK_CALL_LOG"
+elif [[ "${0##*/} $1 $2 $3" == "gh issue view 40" && " $* " == *" --json number,url,state "* ]]; then
+  grep -qx close "$FEEDBACK_CALL_LOG" || exit 1
+  printf '40\thttps://github.com/example/fixture/issues/40\tCLOSED\n'
+fi
 exit 0
 STUB
   chmod +x "$WORK/bin/$tool"
@@ -62,5 +68,6 @@ if output="$(bash "$ROOT/scripts/git-ops.sh" --role planner guard planner 40 2>&
 # Intentional compatibility check with a stub: absence of role still allows close.
 output="$(bash "$ROOT/scripts/git-ops.sh" issue close 40 2>&1)"
 [[ "$output" == *'scope=unattributed'* && -f "$WORK/calls" ]]
+[[ "$(grep -cx close "$WORK/calls")" == 1 ]]
 echo 'PASS role/guard refusals retain exit 1, original diagnostic and zero CLI calls; no-role compatibility retained'
 echo 'RESULT PASS'

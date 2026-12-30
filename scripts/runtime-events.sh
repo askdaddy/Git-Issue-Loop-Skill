@@ -37,6 +37,10 @@ _ILOOP_EVT_VERIFICATION=unknown
 _ILOOP_EVT_OBSERVED=unknown
 _ILOOP_EVT_PR=unknown
 _ILOOP_EVT_NODE=unknown
+_ILOOP_EVT_WRITE_RC=unknown
+_ILOOP_EVT_AUDIT_RC=unknown
+_ILOOP_EVT_AUDIT=unknown
+_ILOOP_EVT_REF=unknown
 
 # Presence selects v2 even when the carrier is malformed. Only validated
 # components can be used for correlation. This is not an authorization token.
@@ -247,6 +251,16 @@ _iloop_evt_exit() {
   if [[ "$_ILOOP_EVT_VERSION" == 2 ]]; then
     extra="$(printf ',"previous_run_id":"%s","target":"%s","verification":"%s","observed":"%s","pr":"%s","node":"%s"' \
       "$_ILOOP_CTX_PREV" "$_ILOOP_EVT_TARGET" "$_ILOOP_EVT_VERIFICATION" "$_ILOOP_EVT_OBSERVED" "$_ILOOP_EVT_PR" "$_ILOOP_EVT_NODE")"
+    case "$_ILOOP_EVT_ACTION" in
+      issue.close|issue.comment|issue.claim.claim|issue.claim.release|integration.push|integration.pr-create)
+        # Only exit codes and fixed enums, never provider output or a receipt.
+        local primary="$_ILOOP_EVT_WRITE_RC" audit="$_ILOOP_EVT_AUDIT_RC"
+        [[ "$primary" =~ ^[0-9]+$ ]] || primary='"unknown"'
+        [[ "$audit" =~ ^[0-9]+$ ]] || audit='"unknown"'
+        extra+="$(printf ',"write_exit_code":%s,"audit_exit_code":%s,"audit_verification":"%s","claim_ref_state":"%s"' \
+          "$primary" "$audit" "$_ILOOP_EVT_AUDIT" "$_ILOOP_EVT_REF")"
+        ;;
+    esac
   fi
 
   # 子 shell 隔离写入：fd3 关闭 / 只读 / 管道断开 / 写入失败都只影响该子 shell。

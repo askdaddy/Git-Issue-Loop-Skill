@@ -73,6 +73,12 @@ task render 1 '# Resume'
 
 获准后用 `task --role developer issue summary 42 2 "$body"` 发布摘要，只传标题和正文。回执不明时用相同参数加 `--recover` 只读核对，冲突或读取不全时停止。平台限制与离线复测见[事件与摘要契约](references/runtime-output.md)。
 
+## 核对写入结果
+
+含 #121 的源码即使关闭事件采集，也会核验关票、评论、认领、释放、推送和创建 PR。v2 分开看 `write_exit_code`、`verification` 和最终 `exit_code`。例如关票已生效但丢回执时，可同时看到原码 11、`confirmed` 和最终码 11。若原码 0 却仍开放，则为 `mismatch`，最终退出非零。证据不足保留 `unknown`。
+
+失败先停止，用 `task --role reviewer issue get 42 --strict` 核对目标及评论，仅同文不能认定本次已写。推送核对远端完整引用与已验收 SHA。PR 用 `integration pr-list` 和 `pr-view` 核对唯一匹配的仓库、编号、base、head 和 PR head SHA。禁止重发。详见[只读恢复](references/runtime-output.md#write-recovery)和[交付核验](references/integration.md#delivery-checks)。
+
 ## 核对 QA 重试计数
 
 以下适用于含 #120 的源码。沿用上文绑定的 `task`，在目标仓库中将 42 和角色换成实际值。
@@ -114,22 +120,22 @@ DATA
 
 当前源码为每次认领单独生成匿名编号。平台仍显示其自身的作者信息。用 `issue claim 42 get` 核对占用，已认领的工单应跳过。陈旧或有争议的认领交人工判断。
 
-下列示例会写入当前平台。仅在获准的任务中使用，将 42 全部换成本票编号。工作区建立后，用 Bash 接收回执。
+含 #121 的源码改用私有 fd 4 交接原始引用，停止从标准输出提取回执。下例**会写入平台**。在已授权的 Bash 工作流中建立工作区后，沿用上文的 `task`，替换票号与角色，关闭命令跟踪。按示例顺序先将 fd 4 连到捕获管道，再丢弃普通输出。fd 3 留给事件。
 
 ```bash
-out=$(bash scripts/git-ops.sh --role developer issue claim 42 claim) || exit 1
-printf '%s\n' "$out"
-ref=$(printf '%s\n' "$out" | sed -n 's/^claim_ref=//p')
-case "$ref" in v1:42:c-*) ;; *) exit 1 ;; esac
+set +x
+unset ref
+claim_rc=0
+ref=$(ILOOP_CLAIM_FD=4 task --role developer issue claim 42 claim 4>&1 >/dev/null) || claim_rc=$?
 ```
 
-宿主将 `ref` 保留在本任务上下文，跨 Shell、角色和暂停恢复传递。运行编号可以变化。独立确认有权释放后，将原认领回执传回本票。
+宿主只在本任务内私下保存 `ref`，跨 Shell、角色和恢复继续使用。`claim_rc` 非零或 `ref` 缺失时，保留已有回执，停下核对。标签可能已生效，勿再次认领。独立确认有权释放后，仅向该命令传回原引用。旧版有效 v1 引用仍可用。
 
 ```bash
-ILOOP_CLAIM_REF="${ref:?}" bash scripts/git-ops.sh --role reviewer issue claim 42 release
+ILOOP_CLAIM_REF="${ref:?}" task --role reviewer issue claim 42 release && unset ref
 ```
 
-核对两条评论的工单、动作和匿名编号。回执不授予权限。过期或冲突的回执会阻止移除。回执未知、结果不确定或响应丢失时，先 `issue get 42 --strict`，不转抄历史个人信息，不盲重试。旧版无回执的认领经单独确认允许释放时，关联记录为未知。详见[回执核对与恢复](references/runtime-output.md#claim-receipts)。
+分别核对标签与两条审计评论的工单、动作、匿名号。缺少引用、记录冲突或缺页时，停止自动移除。禁止从公开评论重建回执。详见[回执核对与恢复](references/runtime-output.md#claim-receipts)。
 
 ## 第三方 Issue 接入
 

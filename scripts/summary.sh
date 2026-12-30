@@ -14,13 +14,14 @@ summary_render() {
 # trustworthy comment boundaries. Project each raw body line with a prefix
 # inside the CLI so no issue text can inject a header, ID or end-of-list.
 summary_snapshot() {
-  local num="$1" plat meta count projection
+  local num="$1" repo="${2:-}" plat meta count projection guard=true
   plat="$(detect_platform)" || return 1
   projection='
     if (.id|type) != "string" or (.body|type) != "string" then error("missing comment fields")
     else "C"+.id, (.body | split("\n")[] | "B"+.) end'
   case "$plat" in
     gh)
+      if [[ -n "$repo" ]]; then guard=".url==\"https://$repo/issues/$num\""; fi
       meta="$(gh issue view "$num")" || return 1
       count="$(LC_ALL=C awk -v issue="$num" '
         /^--$/ {done=1; exit}
@@ -30,7 +31,7 @@ summary_snapshot() {
       ' <<< "$meta")" || return 1
       gh issue view "$num" --json number,url,comments --jq '
         .url as $url |
-        if .number=='"$num"' and ($url|endswith("/issues/'"$num"'")) and
+        if ('"$guard"') and .number=='"$num"' and ($url|endswith("/issues/'"$num"'")) and
            (.comments|type)=="array" and (.comments|length)=='"$count"' then
           "N'"$count"'", (.comments[] |
             if (.url|startswith($url+"#issuecomment-")) then
@@ -39,8 +40,11 @@ summary_snapshot() {
         else error("incomplete comments") end'
       ;;
     glab)
+      if [[ -n "$repo" ]]; then
+        guard="(.web_url|rtrimstr(\"/\")) as \$url | (\$url==\"https://$repo/-/issues/$num\" or \$url==\"https://$repo/-/work_items/$num\")"
+      fi
       glab issue view "$num" --comments --per-page 100 --output json --jq '
-        if .iid=='"$num"' and (.notes|type)=="array" and (.user_notes_count|type)=="number" then
+        if ('"$guard"') and .iid=='"$num"' and (.notes|type)=="array" and (.user_notes_count|type)=="number" then
           "N"+(.user_notes_count|tostring), (.notes[] | select(.system==false) |
             {id:(.id|tostring),body:.body} | '"$projection"'), "END"
         else error("incomplete comments") end'
@@ -55,7 +59,7 @@ summary_snapshot() {
 # Compare the body without the marker, CRLF and surrounding empty lines.
 summary_find() {
   local snapshot
-  snapshot="$(summary_snapshot "$1")" || return 1
+  snapshot="$(summary_snapshot "$1" 2>/dev/null)" || return 1
   { printf '%s\n' "$2" | sed 's/^/B/'; printf '%s\n' "$snapshot"; } |
     LC_ALL=C awk -v marker="${2%%$'\n'*}" '
       function stop() {invalid=1; exit 1}
@@ -97,6 +101,7 @@ cmd_issue_summary() {
   local num="$1" node="$2" body="$3" mode="${4:-}" message match rc=0
   [[ "$_ILOOP_CTX_ISSUE" == "$num" && "$num" != unknown && "$_ILOOP_CTX_RUN" != unknown ]] || return 2
   message="$(summary_render "$node" "$body")" || return 2
+  check_permission comment
   require_issue_target "$num" || return 1
   _iloop_evt_mark failed unknown lookup-uncertain none
   match="$(summary_find "$num" "$message")" || { log_error '摘要读取不完整或同键冲突，停止写入。'; return 1; }
@@ -107,7 +112,8 @@ cmd_issue_summary() {
     return 1
   else
     _iloop_evt_mark failed unknown receipt-uncertain unknown
-    cmd_issue_comment "$num" "$message" >/dev/null || rc=$?
+    raw_comment_once "$num" "$message" >/dev/null 2>&1 || rc=$?
+    _ILOOP_EVT_WRITE_RC="$rc"
     if ! match="$(summary_find "$num" "$message")" || [[ "$match" == absent ]]; then
       log_error '未确认摘要。保留原节点，仅用 --recover 核对，勿重发。'
       if [[ "$rc" != 0 ]]; then return "$rc"; fi

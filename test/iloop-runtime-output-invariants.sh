@@ -49,6 +49,10 @@ fi
 echo "gh $*" >> "${STUB_LOG:-/dev/null}"
 case "$1 $2" in "auth status") exit 0 ;; esac
 if [[ "$1 $2" == "issue view" ]]; then
+  if [[ "$#" == 3 ]]; then printf 'number:\t7\ncomments:\t1\n--\n'; exit 0; fi
+  if [[ " $* " == *" --json number,url,comments "* ]]; then
+    printf 'N1\nC1\nB%s\nEND\n' "$(cat "$STUB_LOG.note")"; exit 0
+  fi
   if [[ " $* " == *" --json labels "* ]]; then
     [[ "${GH_LABELS_FAIL:-0}" == "1" ]] && exit 1
     awk 'END{print NR}' "$GH_LABELS"
@@ -68,6 +72,7 @@ if [[ "$1 $2" == "issue edit" ]]; then
 fi
 if [[ "$1 $2" == "issue comment" ]]; then
   [[ "${GH_COMMENT_FAIL:-0}" == "1" ]] && exit 6
+  printf '%s' "$5" > "$STUB_LOG.note"
   echo "https://github.com/o/r/issues/7#issuecomment-1"; exit 0
 fi
 exit 0
@@ -76,6 +81,9 @@ chmod +x "$WORK/ghbin/gh"
 
 cat > "$WORK/glabbin/glab" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1 $2" == "issue view" && " $* " == *" --comments "* ]]; then
+  printf 'N1\nC1\nB%s\nEND\n' "$(cat "$STUB_LOG.note")"; exit 0
+fi
 # Known positive Issue metadata for #37; label-read failure modes remain independent.
 if [[ "${1:-} ${2:-}" == "issue view" && " $* " == *".web_url"* ]]; then
   echo "glab $*" >> "${STUB_LOG:-/dev/null}"
@@ -86,6 +94,7 @@ echo "glab $*" >> "${STUB_LOG:-/dev/null}"
 if [[ "$1 $2" == "auth status" ]]; then exit 0; fi
 if [[ "$1 $2" == "issue note" ]]; then
   [[ "${GLAB_COMMENT_FAIL:-0}" == "1" ]] && exit 5
+  printf '%s' "$5" > "$STUB_LOG.note"
   echo "https://gitlab.com/o/r/-/issues/7#note_1"; exit 0
 fi
 exit 0
@@ -99,7 +108,7 @@ cat > "$WORK/teabin/tea" <<'STUB'
 # replaying the real JSON is what stops "stub green, live broken".
 if [[ "${1:-}" == issues && " $* " == *" --output json "* && "${2:-}" =~ ^[0-9]+$ ]]; then
   [[ "${STUB_LOG:-}" ]] && echo "$*" >> "${STUB_LOG}"
-  printf '{\n\t"id": %s,\n\t"index": %s,\n\t"title": "stub issue %s",\n\t"state": "open"\n}\n' \
+  printf '{\n\t"id": %s,\n\t"index": %s,\n\t"url": "https://gitea.example.com/o/r/issues/7",\n\t"comments": 1,\n\t"title": "stub issue %s",\n\t"state": "open"\n}\n' \
     "$(( ${2} + 100 ))" "${2}" "${2}"
   exit 0
 fi
@@ -109,7 +118,11 @@ if [[ "$1 $2" == "login list" ]]; then
 fi
 if [[ "$1 $2" == "comments add" ]]; then
   [[ "${TEA_COMMENT_FAIL:-0}" == "1" ]] && exit 4
+  printf '%s' "$4" > "$STUB_LOG.note"
   echo "https://gitea.example.com/o/r/issues/7#issuecomment-1"; exit 0
+fi
+if [[ "$1 $2" == "comments list" ]]; then
+  printf '[{"id":1,"body":"%s"}]\n' "$(cat "$STUB_LOG.note")"
 fi
 exit 0
 STUB
@@ -345,6 +358,9 @@ probe "$GH_REPO" "$WORK/ghbin" file -- --role reviewer issue comment 7 "$SECRET_
 assert_eq "$(event_count)" "1" "comment emits one event"
 assert_event "$WORK/events" action "issue.comment" "comment action"
 assert_event "$WORK/events" result "success" "comment success"
+assert_eq "$(grep -c '^gh issue comment ' "$WORK/calls.log")" "1" "gh comment sent once"
+assert_no_secret "$WORK/stdout" "super-secret-value" "body stays off stdout"
+assert_no_secret "$WORK/stderr" "super-secret-value" "body stays off stderr"
 assert_no_secret "$WORK/events" "super-secret-value" "comment body token is not captured"
 assert_no_secret "$WORK/events" "/Users/private/path" "comment body path is not captured"
 assert_no_secret "$WORK/events" "private.example" "comment body URL is not captured"
@@ -414,13 +430,13 @@ probe "$GLAB_REPO" "$WORK/glabbin" file -- --role reviewer issue comment 7 "glab
 assert_eq "$(event_count)" "1" "glab emits one event"
 assert_event "$WORK/events" action "issue.comment" "glab action"
 assert_event "$WORK/events" result "success" "glab success"
-grep -q '^glab issue note 7 --message glab note$' "$WORK/calls.log" && pass "glab CLI invoked once" || fail "glab CLI invoked once"
+assert_eq "$(grep -c '^glab issue note 7 --message glab note$' "$WORK/calls.log")" "1" "glab CLI invoked once"
 
 probe "$TEA_REPO" "$WORK/teabin" file -- --role reviewer issue comment 7 "tea note"
 assert_eq "$(event_count)" "1" "tea emits one event"
 assert_event "$WORK/events" action "issue.comment" "tea action"
 assert_event "$WORK/events" result "success" "tea success"
-grep -q '^tea comments add 7 tea note --repo o/r$' "$WORK/calls.log" && pass "tea CLI invoked once" || fail "tea CLI invoked once"
+assert_eq "$(grep -c '^tea comments add 7 tea note --repo o/r$' "$WORK/calls.log")" "1" "tea CLI invoked once"
 
 echo "=== step 9: summary scenarios are documented and separated from E2E ==="
 if [[ -f "$SCENARIOS" ]]; then pass "scenario walkthrough exists"; else fail "scenario walkthrough exists"; fi

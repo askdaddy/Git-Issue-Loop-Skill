@@ -107,7 +107,7 @@ Commands:
   git-ops.sh issue retry <N> get                     完整空族为 0，唯一合法值为 1–3，异常非零
   git-ops.sh --role reviewer issue retry <N> incr [--expect K]  QA 按原报告绑定起点 K
   git-ops.sh --role <角色> issue retry <N> reset --confirm-reset <N>  仅获用户明确授权后清零
-  git-ops.sh issue claim <num> <claim|release|get> 认领互斥，已认领拒绝抢占。保存 claim_ref，释放时经 ILOOP_CLAIM_REF 传回
+  git-ops.sh issue claim <num> <claim|release|get> 认领互斥，已认领拒绝抢占。用 ILOOP_CLAIM_FD=4 私下接收引用，释放时经 ILOOP_CLAIM_REF 传回
   git-ops.sh issue label <num> add <label>         添加自由标签（上下文召回用）
   git-ops.sh issue label <num> remove <label>      移除自由标签
   git-ops.sh labels init                            初始化标签体系（4 优先级 + 7 状态 + 3 重试 + 1 认领，幂等）
@@ -244,6 +244,49 @@ detect_platform() {
       fi
       ;;
   esac
+}
+
+# A receipt must match the full path, including nested GitLab groups.
+# Multiple URLs and CLI repository overrides give no single write target.
+write_repo() {
+  local url repo
+  [[ -z "${GH_REPO:-}${GITLAB_REPO:-}" ]] || return 1
+  # detect_platform and tea_cmd both use the first fetch remote.
+  [[ "$(git remote -v 2>/dev/null | awk '/\(fetch\)/ && !seen++ {print $1}')" == origin ]] || return 1
+  url="$(git remote get-url "$@" --all origin 2>/dev/null)" || return 1
+  case "$url" in
+    git@*:*) repo="${url#git@}"; repo="${repo%%:*}/${repo#*:}" ;;
+    https://*|http://*) repo="${url#*://}" ;;
+    ssh://git@*) repo="${url#ssh://git@}" ;;
+    *) return 1 ;;
+  esac
+  repo="${repo%/}"; repo="${repo%.git}"
+  [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?(/[A-Za-z0-9_.-]+){2,}$ ]] || return 1
+  case "/$repo/" in */./*|*/../*) return 1 ;; esac
+  printf '%s\n' "$repo"
+}
+
+# Report the observed postcondition independently of the original exit code.
+# A nonzero write is never turned into an instruction to retry or advance.
+write_finish() {
+  local rc="$1" verification="$2" result=failed effects=unknown
+  _ILOOP_EVT_WRITE_RC="$rc"
+  _ILOOP_EVT_VERIFICATION="$verification"
+  _ILOOP_EVT_OBSERVED="${3:-unknown}"
+  if [[ "$verification" == confirmed ]]; then
+    if [[ "$rc" == 0 ]]; then
+      _iloop_evt_mark success unknown verified remote-write
+      return 0
+    fi
+    result=partial
+    effects=remote-write
+  elif [[ "$rc" == 0 ]]; then
+    result=partial
+  fi
+  _iloop_evt_mark "$result" unknown write-checked "$effects"
+  log_error "write_exit_code=$rc verification=$verification 请只读核对，勿重发。"
+  if [[ "$rc" != 0 ]]; then return "$rc"; fi
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -879,35 +922,37 @@ cmd_issue_get() {
 }
 
 # ---------------------------------------------------------------------------
-# 添加评论：gh/glab 支持 `issue comment <num> -b/--body`；tea 使用 issues 命令组
+# Shared transport. Only the caller can interpret the receipt, including when
+# events are disabled. Neither CLI stream is suitable for direct display.
+raw_comment_once() {
+  local plat
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  case "$plat" in
+    gh) gh issue comment "$1" --body "$2" ;;
+    glab) glab issue note "$1" --message "$2" ;;
+    tea) tea_cmd comments add "$1" "$2" ;;
+    *) return 1 ;;
+  esac
+}
+
 cmd_issue_comment() {
-  local num="$1" content="$2"
-  # 平台检测失败时必须显式报错退出（命令替换的失败会被 case 吞掉）
-  local __plat write_rc=0
-  __plat="$(detect_platform)" || exit 1
-  { case "${__plat}" in
-      gh)
-        require_cli gh
-        gh issue comment "${num}" --body "${content}"
-        ;;
-      glab)
-        require_cli glab
-        glab issue note "${num}" --message "${content}"
-        ;;
-      tea)
-        require_cli tea
-        # tea 0.15.1：评论实体是 comments 子命令（issues 视图无 --comment flag）
-        tea_cmd comments add "${num}" "${content}"
-        ;;
-    esac
-  } || write_rc=$?
-  # Nested audit / summary writes are owned by the outer action.
-  case "$_ILOOP_EVT_ACTION" in issue.claim.*|issue.summary) return "$write_rc" ;; esac
-  if [[ "${write_rc}" -ne 0 ]]; then
-    _iloop_evt_mark "failed" "unknown" "write-failed" "unknown"
-    return "${write_rc}"
-  fi
-  _iloop_evt_mark "success" "unknown" "completed" "remote-write"
+  local num="$1" content="$2" repo plat response id="" rc=0 verification
+  check_permission comment
+  require_issue_target "$num" || return 1
+  repo="$(write_repo)" || { log_error '无法确认目标仓库，未发送评论。'; return 1; }
+  plat="$(detect_platform)" || return 1
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claim-receipt.sh"
+  response="$(raw_comment_once "$num" "$content" 2>/dev/null)" || rc=$?
+  # Never fish a URL out of prose, stderr or a body echoed by the CLI.
+  case "$plat:$response" in
+    gh:"https://$repo/issues/$num#issuecomment-"*|tea:"https://$repo/issues/$num#issuecomment-"*)
+      id="${response#*#issuecomment-}" ;;
+    glab:"https://$repo/-/issues/$num#note_"*|glab:"https://$repo/-/work_items/$num#note_"*)
+      id="${response#*#note_}" ;;
+  esac
+  verification="$(comment_record comment "$num" "$repo" "$id" "$content" 2>/dev/null)" || verification=unknown
+  write_finish "$rc" "$verification"
 }
 
 # ---------------------------------------------------------------------------
@@ -1207,7 +1252,7 @@ raw_label_add() {
       local err=""
       err="$(glab issue update "$num" --label "$label" 2>&1 >/dev/null)" || add_rc=$?
       # 普通设置仅在参数解析已拒绝写入时兼容旧命令。超时等未知结果不能重放。
-      if [[ "$add_rc" != 0 ]] && { [[ "${3:-}" != verified-set ]] ||
+      if [[ "$add_rc" != 0 && "$label" != riper-claimed ]] && { [[ "${3:-}" != verified-set ]] ||
           [[ "$err" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --label($|[[:space:]]) ]] ||
           [[ "$err" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ command\ \"update\"\ for\ \"glab\ issue\"($|[[:space:]]) ]]; }; then
         add_rc=0
@@ -1323,7 +1368,7 @@ raw_issue_labels() {
 # tea 无内置 jq。共用完整 JSON 读取，按需投影标签、评论计数或独立评论。
 # 不从嵌套的 author 等对象取标签或审计字段。
 tea_project() {
-  LC_ALL=C awk -v projection="$1" -v issue="${2:-}" '
+  LC_ALL=C awk -v projection="$1" -v issue="${2:-}" -v repo="${3:-}" '
     # The comment projection shares the strict JSON reader, not the human
     # table renderer. Only structural fields and complete bodies count.
     function scalar(k,v) {
@@ -1388,7 +1433,8 @@ tea_project() {
       }
       obj=take("{")
       if (obj || take("[")) {
-        if (kind=="notes" && obj || (kind=="note" || kind=="meta") && !obj) exit 1
+        if (kind=="notes" && obj || (kind=="note" || kind=="meta" || kind=="close") && !obj) exit 1
+        if (kind=="url" || kind=="state") exit 1
         if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") exit 1
         if ((kind=="issue" || kind=="label") && !obj || kind=="labels" && obj) exit 1
         end=obj ? "}" : "]"
@@ -1402,7 +1448,8 @@ tea_project() {
               if (kind=="label" && key=="name") child="name"
               if (child!="" && ++seen>1) exit 1
               if (kind=="row" && key ~ /^(index|title|state|labels)$/ ||
-                  kind=="meta" && (key=="index" || key=="comments") ||
+                  kind=="meta" && (key=="index" || key=="comments" || (repo!="" && key=="url")) ||
+                  kind=="close" && key ~ /^(index|url|state)$/ ||
                   kind=="note" && (key=="id" || key=="body")) {
                 if (fields[key]++) exit 1
                 child=key
@@ -1417,15 +1464,21 @@ tea_project() {
         if (kind=="row") emit_row()
         if (kind=="label" && projection=="list" && !seen) {badlabels=1; return}
         if (kind=="note") emit_note()
+        if (kind=="close") {
+          if (number!=issue || !url || !state) exit 1
+          printf "%s\t%s\t%s\n", number, url, state
+        }
         if (kind=="meta") {
           if (number!=issue || !("comments" in fields)) exit 1
+          if (repo!="" && url!="https://" repo "/issues/" issue) exit 1
           print "N" total
         }
         if (kind=="name" || (kind=="issue" || kind=="label") && !seen) exit 1
       } else if (substr(rest,1,1)=="\"") {
         if (kind=="issue" || kind=="labels") exit 1
-        if (kind=="meta" || kind=="notes" || kind=="note") exit 1
+        if (kind=="meta" || kind=="notes" || kind=="note" || kind=="close") exit 1
         name=str()
+        if (kind=="url") url=name
         if (kind=="title") title=name
         if (kind=="state") state=name
         if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") scalar(kind,name)
@@ -1471,7 +1524,7 @@ read_set_labels() {
              END {if (NR!=n+2) exit 1}' <<< "$out"
         return
       fi
-      [[ "$plat" == glab && "$out" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --(jq|output)($|[[:space:]]) ]] || return 1
+      [[ "${2:-}" != claim && "$plat" == glab && "$out" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --(jq|output)($|[[:space:]]) ]] || return 1
       out="$(glab issue view "$num" 2>/dev/null)" || return 1
       ;;
     tea)
@@ -1479,7 +1532,7 @@ read_set_labels() {
         tea_project issue <<< "$out"
         return
       fi
-      [[ "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]] || return 1
+      [[ "${2:-}" != claim && "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]] || return 1
       out="$(tea_cmd issues "$num" 2>/dev/null)" || return 1
       ;;
     *) return 1 ;;
@@ -2013,136 +2066,143 @@ claim_audit_body() {
 # 跨族安全：仅触碰 CLAIM_LABELS，绝不影响 p0~p3 / riper-* 状态 / riper-retry-*。
 # 尽力而为：读后写非原子，真·同时竞态可能双双通过检查；同机硬闸是 workspace 分支快失败。
 # ---------------------------------------------------------------------------
-# A successful label call, the observed label, and an audit receipt are
-# independent. A read failure is never an empty label set.
-claim_audit_write() {
-  local action="$1" num="$2" failed="$3" token="$4"
-  local body rc=0 ref=unknown labels observed=unknown wanted=claimed label_step=调用返回成功
-  if [[ "$action" == release ]]; then wanted=unclaimed; fi
-  if [[ "$failed" != 0 ]]; then label_step=调用报错; fi
-  if labels="$(read_set_labels "$num" 2>/dev/null)"; then
-    observed=unclaimed
-    if grep -Fxiq riper-claimed <<< "$labels"; then observed=claimed; fi
-    _ILOOP_EVT_OBSERVED="$observed"
-    if [[ "$observed" == "$wanted" ]]; then
-      _ILOOP_EVT_VERIFICATION=confirmed
-    else
-      _ILOOP_EVT_VERIFICATION=mismatch
-    fi
-  fi
-  body="$(claim_audit_body "$action" "$num" "$token" "$observed")" || return 1
-  # Providers can echo the request, URL or credentials on either stream.
-  (cmd_issue_comment "$num" "$body") >/dev/null 2>&1 || rc=$?
-  if [[ "$rc" != 0 ]]; then
-    if [[ "$failed" == 0 ]]; then
-      _iloop_evt_mark partial unknown audit-failed remote-write
-    else
-      _iloop_evt_mark failed unknown audit-failed unknown
-    fi
-    log_error "Issue #${num} $action 标签${label_step}，回读 ${observed}。审计评论回执未确认（退出码 ${rc}），可能已落地。请用 issue get $num --strict 核对标签与评论，勿直接重发。"
-    return "$rc"
-  fi
+# Counted labels only. Keep the exact spelling for a checked removal, and
+# never treat a failed read or duplicate label as an empty set.
+claim_label() {
+  read_set_labels "$1" claim | LC_ALL=C awk '
+    tolower($0)=="riper-claimed" {if (++n>1) exit 1; print}'
+}
 
-  if [[ "$action" == claim ]]; then
-    if [[ "$observed" == claimed ]]; then
-      ref="$(claim_reference "$num" "$token" "$body" 2>/dev/null)" || ref=unknown
-    fi
-    printf 'claim_ref=%s\n' "$ref"
-    if [[ "$ref" == unknown ]]; then
-      log_info "认领引用未知。请用 issue get $num --strict 核对完整记录，不可据此推断归属。"
+claim_observe_label() {
+  local label
+  _ILOOP_EVT_OBSERVED=unknown
+  _ILOOP_EVT_VERIFICATION=unknown
+  if label="$(claim_label "$1" 4>&- 2>/dev/null)"; then
+    if [[ -n "$label" ]]; then _ILOOP_EVT_OBSERVED=claimed; else _ILOOP_EVT_OBSERVED=unclaimed; fi
+    if [[ "$_ILOOP_EVT_OBSERVED" == "$2" ]]; then _ILOOP_EVT_VERIFICATION=confirmed
+    else _ILOOP_EVT_VERIFICATION=mismatch
     fi
   fi
-  if [[ "$observed" != "$wanted" || "$failed" != 0 ]]; then
-    if [[ "$action" == release ]]; then
-      _iloop_evt_mark partial unknown removal-uncertain remote-write
+}
+
+claim_audit_write() {
+  local action="$1" num="$2" token="$3" repo="$4" original="$5"
+  local body record ref rc=0 wanted=claimed point=claim-uncertain first
+  if [[ "$action" == release ]]; then wanted=unclaimed; point=removal-uncertain; fi
+  claim_observe_label "$num" "$wanted"
+  first="$_ILOOP_EVT_OBSERVED"
+  if [[ "$action" == claim && "$_ILOOP_EVT_WRITE_RC" != 0 ]]; then
+    # No second mutation after an uncertain claim attempt.
+    if [[ "$_ILOOP_EVT_VERIFICATION" == confirmed ]]; then
+      _iloop_evt_mark partial unknown add-failed remote-write
     else
-      _iloop_evt_mark partial unknown claim-uncertain remote-write
+      _iloop_evt_mark failed unknown add-failed unknown
     fi
-    log_info "Issue #${num} $action 标签${label_step}，回读 ${observed}。审计评论调用返回成功，请用 issue get $num --strict 核对实际状态，勿自动重试。"
+    log_error "认领标签退出码 ${_ILOOP_EVT_WRITE_RC}，回读 ${first}，未发审计评论。请用 issue get $num --strict 核对，勿重发。"
+    return "$_ILOOP_EVT_WRITE_RC"
+  fi
+  body="$(claim_audit_body "$action" "$num" "$token" "$first" 4>&-)" || return 1
+  raw_comment_once "$num" "$body" 4>&- >/dev/null 2>&1 || rc=$?
+  _ILOOP_EVT_AUDIT_RC="$rc"
+  # Recover by the exact anonymous audit and its unique ID even if the
+  # transport failed. Never deduce an audit result from the label alone.
+  record="$(comment_record "$action" "$num" "$repo" "$token" "$body" 4>&- 2>/dev/null)" || record=""
+  claim_observe_label "$num" "$wanted"
+  if [[ "$record" == mismatch ]]; then
+    _ILOOP_EVT_AUDIT=mismatch
+  elif [[ -n "$record" ]]; then
+    if [[ "$action" == release ]]; then
+      if [[ "$record" == "$original" ]]; then _ILOOP_EVT_AUDIT=confirmed; fi
+    else
+      _ILOOP_EVT_AUDIT=confirmed
+      if [[ "$first" == claimed && "$_ILOOP_EVT_VERIFICATION" == confirmed ]] &&
+         ref="$(claim_reference "$num" "$token" "$record" 4>&- 2>/dev/null)"; then
+        _ILOOP_EVT_REF=withheld
+        if claim_deliver "$ref"; then _ILOOP_EVT_REF=available; fi
+      fi
+    fi
+  fi
+  if [[ "$_ILOOP_EVT_WRITE_RC" == 0 && "$rc" == 0 && "$first" == "$wanted" &&
+        "$_ILOOP_EVT_VERIFICATION" == confirmed && "$_ILOOP_EVT_AUDIT" == confirmed &&
+        ( "$_ILOOP_EVT_REF" == available || "$_ILOOP_EVT_REF" == matched ) ]]; then
+    _iloop_evt_mark success unknown audited remote-write
+    log_info "Issue #$num $action 标签回读 ${wanted}，审计记录已核对，claim_ref_state=${_ILOOP_EVT_REF}。"
     return 0
   fi
-  _iloop_evt_mark success unknown audited remote-write
-  log_info "Issue #${num} $action 标签回读确认 ${observed}，审计评论调用返回成功。"
+  if [[ "$rc" != 0 ]]; then point=audit-failed
+  elif [[ "$_ILOOP_EVT_AUDIT" != confirmed ]]; then point=audit-uncertain
+  elif [[ "$_ILOOP_EVT_REF" == withheld ]]; then point=receipt-withheld
+  fi
+  _iloop_evt_mark partial unknown "$point" remote-write
+  log_error "Issue #$num $action write_exit_code=$_ILOOP_EVT_WRITE_RC 标签 ${_ILOOP_EVT_OBSERVED}，verification=$_ILOOP_EVT_VERIFICATION audit_exit_code=$rc audit_verification=$_ILOOP_EVT_AUDIT claim_ref_state=${_ILOOP_EVT_REF}。请用 issue get $num --strict 核对，勿重发或自动释放。"
+  if [[ "$_ILOOP_EVT_WRITE_RC" != 0 ]]; then return "$_ILOOP_EVT_WRITE_RC"; fi
+  if [[ "$rc" != 0 ]]; then return "$rc"; fi
+  return 1
 }
 
 cmd_issue_claim() {
-  local num="$1" action="$2" token=unknown hex ref
-  local helper
-  helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claim-receipt.sh"
-
+  local num="$1" action="$2" token=unknown hex ref repo current record="" rc=0
+  local prior="${ILOOP_CLAIM_REF:-}"
+  unset ILOOP_CLAIM_REF
   [[ "$num" =~ ^[1-9][0-9]*$ ]] || { log_error "认领仅接受正整数 Issue 编号。"; return 1; }
-  # 读当前是否已认领（大小写不敏感命中 riper-claimed）
-  local claimed=0 lab lab_lc current
-  if ! current="$(raw_issue_labels "${num}" 2>/dev/null)"; then
-    log_error "无法读取 Issue #${num} 的实际标签，不能确定认领状态。"
+  if [[ "$action" == get ]]; then
+    check_permission claim-read
+    if ! current="$(raw_issue_labels "$num" 4>&- 2>/dev/null)"; then
+      log_error "无法读取 Issue #$num 的实际标签，不能确定认领状态。"
+      return 1
+    fi
+    _ILOOP_EVT_VERIFICATION=confirmed
+    _ILOOP_EVT_OBSERVED=unclaimed
+    if grep -Fxiq riper-claimed <<< "$current"; then _ILOOP_EVT_OBSERVED=claimed; fi
+    _iloop_evt_mark success unknown read none
+    printf '%s\n' "$_ILOOP_EVT_OBSERVED"
+    return 0
+  fi
+  check_permission claim-write
+  repo="$(write_repo 4>&-)" || { log_error '无法确认认领仓库。'; return 1; }
+  require_issue_target "$num" 4>&- || return 1
+  if ! current="$(claim_label "$num" 4>&- 2>/dev/null)"; then
+    log_error "无法确认 Issue #$num 的认领标签，未写入。"
     return 1
   fi
-  while IFS= read -r lab; do
-    [[ -z "${lab}" ]] && continue
-    lab_lc="$(printf '%s' "${lab}" | tr '[:upper:]' '[:lower:]')"
-    [[ "${lab_lc}" == "riper-claimed" ]] && claimed=1
-  done <<< "${current}"
-
-  case "${action}" in
-    get)
-      check_permission claim-read
-      _ILOOP_EVT_VERIFICATION=confirmed
-      _ILOOP_EVT_OBSERVED=unclaimed
-      if [[ "$claimed" == 1 ]]; then _ILOOP_EVT_OBSERVED=claimed; fi
-      _iloop_evt_mark success unknown read none
-      if [[ "${claimed}" -eq 1 ]]; then printf '%s\n' "claimed"; else printf '%s\n' "unclaimed"; fi
-      ;;
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claim-receipt.sh"
+  case "$action" in
     claim)
-      check_permission claim-write
-      if [[ "${claimed}" -eq 1 ]]; then
+      if [[ -n "$current" ]]; then
         _iloop_evt_mark denied unknown already-claimed none
-        # C7：不抢占。回显既有认领信号，处置权交回人工/用户。
-        log_error "Issue #${num} 已被认领（存在 riper-claimed 标签）——本脚本不会抢占。"
-        log_error "请核对本票的认领与释放记录，勿转抄历史身份信息。"
-        log_error "  ./scripts/git-ops.sh issue get ${num} --strict"
-        log_error "陈旧认领的处置权属于用户；确认无主后再由人工执行 release。"
-        exit 1
+        log_error "Issue #$num 已被认领，不会抢占。请用 issue get $num --strict 核对。"
+        return 1
       fi
-      source "$helper"
-      if hex="$(_iloop_evt_rand_hex)"; then token="c-$hex"; fi
-      local add_rc=0
-      raw_label_add "$num" riper-claimed verified-set >/dev/null 2>&1 || add_rc=$?
-      if [[ "$add_rc" != 0 ]]; then
-        log_error "Issue #$num 认领标签调用失败（退出码 ${add_rc}），未发审计评论。请先严格回读，勿盲重试。"
-        return "$add_rc"
-      fi
-      claim_audit_write claim "$num" 0 "$token"
+      if hex="$(_iloop_evt_rand_hex 4>&-)"; then token="c-$hex"; fi
+      raw_label_add "$num" riper-claimed verified-set 4>&- >/dev/null 2>&1 || rc=$?
       ;;
     release)
-      check_permission claim-write
-      if [[ "${claimed}" -eq 0 ]]; then
+      if [[ -z "$current" ]]; then
         _ILOOP_EVT_VERIFICATION=confirmed
         _ILOOP_EVT_OBSERVED=unclaimed
         _iloop_evt_mark success unknown unchanged none
-        log_info "Issue #${num} 未被认领，无需释放（幂等）。"
+        log_info "Issue #$num 未被认领，无需释放（幂等）。"
         return 0
       fi
-      # A supplied binding is a constraint. Never drop it and silently
-      # release a different claim. A separately authorized legacy release
-      # without a binding carries no inferred attribution.
-      if [[ -n "${ILOOP_CLAIM_REF:-}" ]]; then
-        source "$helper"
-        if [[ "$ILOOP_CLAIM_REF" =~ ^v1:([1-9][0-9]*):(c-[0-9a-f]{32}):[a-f0-9]+$ && "${BASH_REMATCH[1]}" == "$num" ]]; then
-          token="${BASH_REMATCH[2]}"
-        fi
-        if ! ref="$(claim_reference "$num" "$token" 2>/dev/null)" || [[ "$ref" != "$ILOOP_CLAIM_REF" ]]; then
-          _iloop_evt_mark failed unknown association-unknown none
-          log_error "Issue #${num} 认领关联未知，未移除标签。请核对本票的原始回执、完整评论和释放权限。"
-          return 1
-        fi
+      # A valid task binding is required even if the label exists. Never
+      # reconstruct a lost receipt from the latest public audit.
+      if [[ "$prior" =~ ^v1:([1-9][0-9]*):(c-[0-9a-f]{32}):[a-f0-9]+$ && "${BASH_REMATCH[1]}" == "$num" ]]; then
+        token="${BASH_REMATCH[2]}"
       fi
-      raw_label_remove "$num" riper-claimed >/dev/null 2>&1
-      claim_audit_write release "$num" "$remove_failed" "$token"
+      if [[ "$token" == unknown ]] ||
+         ! record="$(comment_record check "$num" "$repo" "$token" 4>&- 2>/dev/null)" ||
+         ! ref="$(claim_reference "$num" "$token" "$record" 4>&- 2>/dev/null)" || [[ "$ref" != "$prior" ]]; then
+        _iloop_evt_mark failed unknown association-unknown none
+        log_error "Issue #$num 认领关联未知，未移除标签。请核对本票的原始回执、完整评论和释放权限。"
+        return 1
+      fi
+      _ILOOP_EVT_REF=matched
+      raw_label_remove_checked "$num" "$current" 4>&- >/dev/null 2>&1 || rc=$?
       ;;
-    *)
-      usage
-      ;;
+    *) usage ;;
   esac
+  _ILOOP_EVT_WRITE_RC="$rc"
+  claim_audit_write "$action" "$num" "$token" "$repo" "$record"
 }
 
 # ---------------------------------------------------------------------------
@@ -2193,33 +2253,58 @@ cmd_issue_create() {
 }
 
 # ---------------------------------------------------------------------------
-# 关闭 Issue：gh/glab 均支持 close；tea 优先 issues close，失败时回退 issue close
-# ---------------------------------------------------------------------------
-cmd_issue_close() {
-  local num="$1"
+# Choose a supported tea syntax without issuing a close as a probe.
+tea_close_syntax() {
+  local verb help
+  for verb in issues issue; do
+    help="$(tea "$verb" close --help 2>/dev/null)" || continue
+    if grep -Eq '^[[:space:]]*tea issues? close([[:space:]]|$)' <<< "$help"; then
+      printf '%s\n' "$verb"
+      return 0
+    fi
+  done
+  return 1
+}
 
-  # 权限硬校验：Developer 禁止关闭 Issue
-  check_permission close
-  _iloop_evt_mark failed unknown write-failed unknown
-
-  # 平台检测失败时必须显式报错退出（命令替换的失败会被 case 吞掉）
-  local __plat
-  __plat="$(detect_platform)" || exit 1
-  case "${__plat}" in
-    gh)
-      require_cli gh
-      gh issue close "${num}"
-      ;;
-    glab)
-      require_cli glab
-      glab issue close "${num}"
-      ;;
-    tea)
-      require_cli tea
-      tea_cmd issues close "${num}" 2>/dev/null || tea_cmd issue close "${num}"
-      ;;
+close_state() {
+  local plat="$1" num="$2" repo="$3" row id url state
+  case "$plat" in
+    gh) row="$(gh issue view "$num" --json number,url,state --jq '[.number,.url,.state] | @tsv')" || return 1 ;;
+    glab) row="$(glab issue view "$num" --output json --jq '[.iid,.web_url,.state] | @tsv')" || return 1 ;;
+    tea) row="$(tea_cmd issues "$num" --output json --fields index,url,state | tea_project close "$num")" || return 1 ;;
+    *) return 1 ;;
   esac
-  _iloop_evt_mark success unknown returned remote-write
+  IFS=$'\t' read -r id url state <<< "$row"
+  [[ "$id" == "$num" && "$row" == "$id"$'\t'"$url"$'\t'"$state" ]] || return 1
+  case "$url" in http://*|https://*) url="${url#*://}";; *) return 1 ;; esac
+  case "$plat:${url%/}" in
+    "gh:$repo/issues/$num"|"tea:$repo/issues/$num"|"glab:$repo/-/issues/$num"|"glab:$repo/-/work_items/$num") ;;
+    *) return 1 ;;
+  esac
+  case "$state" in
+    CLOSED|closed) echo closed ;;
+    OPEN|open|opened) echo open ;;
+    *) return 1 ;;
+  esac
+}
+
+cmd_issue_close() {
+  local num="$1" plat repo verb=issue rc=0 state verification=unknown
+  check_permission close
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || return 1
+  repo="$(write_repo)" || { log_error '无法确认关票仓库。'; return 1; }
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  if [[ "$plat" == tea ]]; then
+    verb="$(tea_close_syntax)" || { log_error '无法只读确认 tea 关票语法，未发起关闭。'; return 1; }
+    tea_cmd "$verb" close "$num" >/dev/null 2>&1 || rc=$?
+  else
+    "$plat" issue close "$num" >/dev/null 2>&1 || rc=$?
+  fi
+  state="$(close_state "$plat" "$num" "$repo" 2>/dev/null)" || state=unknown
+  [[ "$(write_repo)" == "$repo" ]] || state=unknown
+  case "$state" in closed) verification=confirmed ;; open) verification=mismatch ;; esac
+  write_finish "$rc" "$verification" "$state"
 }
 
 # ---------------------------------------------------------------------------
