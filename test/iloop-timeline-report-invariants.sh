@@ -114,6 +114,25 @@ class Timeline(unittest.TestCase):
         for end in (point(112, "10:25:00", "drop plan"), ""):
             row(report(*full, inside, end), "03 duration execute-net", "valid=0", "sum=unknown")
 
+    def test_enclosing_phase(self):
+        # Execute spans 09:57–10:32. An unresolved endpoint can leave the entire
+        # phase ambiguous even when no other transition falls inside it.
+        for start, end, expected in [
+            ("10:32:00", None, "900"), (None, "09:57:00", "900"),
+            ("09:56:00", "10:40:00", "unknown"), ("09:56:00", "10:40:01", "unknown"),
+            ("09:56:00", None, "unknown"), (None, "10:33:00", "unknown"),
+            (None, "10:40:01", "900"),
+        ]:
+            with self.subTest(start=start, end=end):
+                facts = full.copy()
+                if start:
+                    facts.append(point(111, start, "add plan"))
+                if end:
+                    facts.append(point(112, end, "drop plan"))
+                out = report(*facts)
+                self.assertEqual(out, report(*reversed(facts*2)))
+                row(out, "03 duration execute-net", "sum="+expected)
+
     def test_future_pause(self):
         # Both notes lie beyond ASOF. Only a pause already open in the window is a gap.
         end = point(112, "10:42:00", "note -")
