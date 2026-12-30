@@ -65,13 +65,16 @@ if cmd == "issue list":
         for x in rows:
             print(f"#{x['iid']}\t{x['title']}\t({', '.join(x.get('labels', []))})\t1 day ago")
     else:
-        if mode == "broken" and not shutil.which("jq"):
-            sys.exit("invalid issue")
-        projected = ["__ILOOP_LIST_OK__"]
+        projected = [str(len(rows))]
         for x in rows:
+            tags = ",".join(["-", *x["labels"]]) if "labels" in x else "?"
             cols = [str(x["iid"]), x["state"].replace("opened", "open"),
-                    x["title"].replace("\t", "\\t"), x.get("projection", "-," + ",".join(x.get("labels", [])))]
+                    x["title"].replace("\t", "\\t"), x.get("projection", tags)]
             projected.append("\t".join(cols))
+        if mode == "truncated":
+            print("\n".join(projected))
+            sys.exit(0)
+        projected.append("__ILOOP_LIST_OK__")
         response(rows, "\n".join(projected))
 elif cmd == "issue create":
     assert not issue

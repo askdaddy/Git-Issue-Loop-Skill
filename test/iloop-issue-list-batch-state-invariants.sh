@@ -1,178 +1,131 @@
 #!/usr/bin/env bash
-# Black-box checks for Issue #80: `issue list` can expose retry / claim state so
-# auto-pick stops paying 2N extra CLI calls for data it already has.
-#
-#   --with-retry / --with-claim  append columns; default output stays byte-identical
-#   glab/tea degradation         label column unavailable -> new columns empty,
-#                                never faked as 0 / unclaimed
-#   equivalence                  batch values must equal per-issue retry/claim get
+# #80 / #120. Feed the same issue data to the real list and single-ticket paths.
 set -euo pipefail
+unset PYTHONOPTIMIZE
+cd "$(dirname "$0")/.."
+python3 -u - <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+from itertools import permutations
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GITOPS="${ROOT}/scripts/git-ops.sh"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-FAILS=0
-pass() { echo "PASS $1"; }
-fail() { echo "FAIL $1"; FAILS=$((FAILS + 1)); }
+root = Path.cwd()
+hosts = {"gh": "github.com", "glab": "gitlab.com", "tea": "gitea.example.org"}
+print("gh/glab projections:", "jq" if shutil.which("jq") else "fixture")
 
-TAB="$(printf '\t')"
 
-# stub gh: $CASE/issues/<n> holds comma-separated label names.
-write_gh_stub() {
-  cat > "$CASE/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-set -e
-printf '%s\n' "$*" >> "$CALL_LOG"
-jqarg=""; prev=""
-for a in "$@"; do [[ "$prev" == "--jq" ]] && jqarg="$a"; prev="$a"; done
-if [[ "${1:-} ${2:-}" == "issue list" ]]; then
-  for f in "$ISSUES"/*; do
-    [[ -e "$f" ]] || continue
-    n="$(basename "$f")"
-    labels="$(tr '\n' ',' < "$f" | sed 's/,$//')"
-    st="OPEN"
-    printf '%s\t%s\t%s\t%s\n' "$n" "$st" "title-$n" "$labels"
-  done
-  exit 0
-fi
-if [[ "${1:-} ${2:-}" == "label list" ]]; then exit 0; fi
-if [[ "${1:-} ${2:-}" == "issue view" ]]; then
-  [[ -n "$jqarg" ]] && { echo "issue"; exit 0; }
-  echo 'x'; exit 0
-fi
-exit 0
-STUB
-  chmod +x "$CASE/bin/gh"
-}
+def retry(seq):
+    return ["riper-retry-"+k for k in seq]
 
-# stub glab: list carries NO label column (degradation path).
-write_glab_stub() {
-  cat > "$CASE/bin/glab" <<'STUB'
-#!/usr/bin/env bash
-set -e
-printf '%s\n' "$*" >> "$CALL_LOG"
-if [[ "${1:-} ${2:-}" == "issue list" ]]; then
-  if [[ " $* " == *" --jq "* ]]; then echo "unknown flag: --jq" >&2; exit 1; fi
-  for f in "$ISSUES"/*; do
-    [[ -e "$f" ]] || continue
-    printf '#%s   title-%s\n' "$(basename "$f")" "$(basename "$f")"
-  done
-  exit 0
-fi
-exit 0
-STUB
-  chmod +x "$CASE/bin/glab"
-}
 
-setup() {
-  local name="$1" remote="$2" plat="$3"
-  CASE="$WORK/$name"
-  mkdir -p "$CASE/repo" "$CASE/bin" "$CASE/issues"
-  git -C "$CASE/repo" init -q
-  git -C "$CASE/repo" remote add origin "$remote"
-  : > "$CASE/calls"
-  case "$plat" in
-    gh) write_gh_stub ;;
-    glab) write_glab_stub ;;
-  esac
-}
+def matrix(tool):
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        env = dict(PATH=tmp+os.pathsep+os.environ["PATH"], HOME=tmp, GIT_ALLOW_PROTOCOL="none",
+                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, ILOOP_EVENTS_FD="3")
+        for name in hosts:
+            shutil.copyfile(root / "test/fixtures/retry_list_cli.py", d/name)
+            (d/name).chmod(0o755)
+        subprocess.run(["git", "init", "-q"], cwd=d, env=env, check=True)
+        subprocess.run(["git", "remote", "add", "origin", f"https://{hosts[tool]}/o/r.git"],
+                       cwd=d, env=env, check=True)
 
-run_list() {
-  ( cd "$CASE/repo" \
-    && PATH="$CASE/bin:$PATH" CALL_LOG="$CASE/calls" ISSUES="$CASE/issues" \
-       bash "$GITOPS" issue list "$@" )
-}
+        def invoke(data, *args, mode="ok"):
+            (d/"labels").write_text(json.dumps(data))
+            (d/"calls").write_text("")
+            ctx = "v2:" + (str(args[1]) if args[0] == "retry" else "unknown") + ":r-" + "a"*32 + ":unknown"
+            cp = subprocess.run(["/bin/bash", "-c", 'exec 3>events; exec "$@"', "test",
+                                 "bash", str(root/"scripts/run.sh"), "--context", ctx,
+                                 "--role", "planner", "issue", *map(str, args)], cwd=d, env=dict(env, MODE=mode),
+                                text=True, capture_output=True, timeout=30)
+            return cp, (d/"calls").read_text().splitlines()
 
-# ---- fixture: 5 open issues with assorted retry/claim labels -----------------
-setup gh-batch https://github.com/acme/demo.git gh
-printf 'p0\nriper-research\nriper-claimed\n'          > "$CASE/issues/1"
-printf 'p1\nriper-research\nriper-retry-2\n'          > "$CASE/issues/2"
-printf 'p2\nriper-retry-3\nriper-claimed\n'           > "$CASE/issues/3"
-printf 'p3\nriper-plan\n'                             > "$CASE/issues/4"
-printf 'riper-innovation\n'                           > "$CASE/issues/5"
+        def batch(data, *flags, mode="ok"):
+            cp, calls = invoke(data, "list", "--state", "open", *flags, mode=mode)
+            assert calls == [tool+" list"], (tool, calls, cp.stderr)
+            assert cp.returncode == 0, (tool, cp)
+            rows = [line.split() for line in cp.stdout.splitlines() if line.startswith("#")]
+            result = {int(row[0][1:]): row[1:] for row in rows}
+            assert len(result) == len(rows), rows
+            return result
 
-# ---- (1) default output carries neither new column --------------------------
-default_out="$(run_list --state open 2>/dev/null)"
-if grep -qi 'retry\|claim' <<< "$default_out"; then
-  fail "default output leaked a new column"
-else
-  pass "default output has no retry/claim column"
-fi
-[[ "$(printf '%s\n' "$default_out" | grep -c '^#')" -eq 5 ]] \
-  && pass "default output still lists 5 rows" || fail "default row count changed"
+        def get(n, labels, mode="ok"):
+            cp, calls = invoke({n: labels}, "retry", n, "get", mode=mode)
+            assert calls == [f"{tool} view {n}"], (tool, calls, cp.stderr)
+            event = json.loads((d/"events").read_text())
+            assert event["exit_code"] == cp.returncode and event["side_effects"] == "none", event
+            state = event["observed"]
+            if cp.returncode:
+                assert not cp.stdout and event["verification"] != "confirmed", (tool, cp, event)
+                assert event["result"] == "failed" and state in cp.stderr, (tool, cp, event)
+            else:
+                assert state in ("0", "1", "2", "3") and cp.stdout == state+"\n", (tool, cp, event)
+                assert event["verification"] == "confirmed", event
+            return state
 
-# ---- (2) batch call count: one list call supplies everything ----------------
-: > "$CASE/calls"
-batch_out="$(run_list --state open --with-retry --with-claim 2>/dev/null)"
-list_calls="$(grep -c 'issue list' "$CASE/calls" || true)"
-[[ "$list_calls" -eq 1 ]] && pass "one list call supplies retry+claim (was 2N+1)" \
-  || fail "expected 1 list call, got $list_calls"
+        flags = ("--with-retry", "--with-claim")
+        data = {1: ["p0", "riper-research", "riper-claimed"], 2: ["p1", "riper-research", *retry("2")],
+                3: ["p2", *retry("3"), "riper-claimed"], 4: ["p3", "riper-plan"], 5: ["riper-innovation"]}
+        plain = batch(data)
+        both = batch(data, *flags)
+        assert list(plain) == list(both) == list(data) and all(len(row) == 3 for row in plain.values()), plain
+        assert all(row[:-2] == plain[n] for n, row in both.items()), both
+        assert [row[-2:] for row in both.values()] == [
+            ["0", "claimed"], ["2", "unclaimed"], ["3", "claimed"], ["0", "unclaimed"], ["0", "unclaimed"]]
+        assert both[2][1] == "riper-research" and both[3][1].lower() == "open"
+        assert batch(data, "--with-claim", "--priority", "p2") == {3: plain[3]+["claimed"]}
+        assert batch({11: ["RIPER-RETRY-2"]}, "--with-retry")[11][-1] == "2"
 
-# ---- (3) retry values correct ----------------------------------------------
-expect_retry() {
-  local n="$1" want="$2" got
-  got="$(printf '%s\n' "$batch_out" | awk -v n="#$n" '$1 == n {print $5; exit}')"
-  [[ "$got" == "$want" ]] && pass "issue $n retry=$want" || fail "issue $n retry='$got' want '$want'"
-}
-expect_claim() {
-  local n="$1" want="$2" got
-  got="$(printf '%s\n' "$batch_out" | awk -v n="#$n" '$1 == n {print $6; exit}')"
-  [[ "$got" == "$want" ]] && pass "issue $n claim=$want" || fail "issue $n claim='$got' want '$want'"
-}
-expect_retry 1 0
-expect_retry 2 2
-expect_retry 3 3
-expect_claim 1 claimed
-expect_claim 2 unclaimed
-expect_claim 3 claimed
+        def compare(rows, n, labels):
+            actual = get(n, labels)
+            assert rows[n][-2] == actual, (tool, n, rows[n], actual)
+            return actual
 
-# ---- (4) status column stays unpolluted by retry/claim labels ---------------
-status_of() { printf '%s\n' "$batch_out" | awk -v n="#$1" '$1 == n {print $3; exit}'; }
-[[ "$(status_of 2)" == "riper-research" ]] \
-  && pass "retry label did not leak into the status column" \
-  || fail "status column polluted: $(status_of 2)"
+        pair = {7: ["p1", *retry("2")], 8: ["p2", *retry("1"), "riper-claimed"]}
+        rows = batch(pair, *flags)
+        assert compare(rows, 7, pair[7]) == "2" and rows[8][-1] == "claimed", rows
+        try:
+            compare(rows, 7, [])
+        except AssertionError as e:
+            assert e.args == ((tool, 7, rows[7], "0"),), e
+        else:
+            raise AssertionError("M4 missed batch 2 vs get 0")
+        print(f"PASS {tool} M4: five rows, one list request, no views; mismatch 2 vs 0 detected")
 
-# ---- (5) equivalence with per-issue reads ----------------------------------
-setup gh-equiv https://github.com/acme/demo.git gh
-printf 'p1\nriper-retry-2\n'                 > "$CASE/issues/7"
-printf 'p2\nriper-retry-1\nriper-claimed\n'  > "$CASE/issues/8"
-equiv_out="$(run_list --state open --with-retry --with-claim 2>/dev/null)"
-eq_batch7="$(printf '%s\n' "$equiv_out" | awk '$1=="#7"{print $5" "$6}')"
-eq_batch8="$(printf '%s\n' "$equiv_out" | awk '$1=="#8"{print $5" "$6}')"
-# per-issue reads through the documented single-issue subcommands
-per7="$( ( cd "$CASE/repo" && PATH="$CASE/bin:$PATH" CALL_LOG="$CASE/calls" ISSUES="$CASE/issues" \
-  bash "$GITOPS" issue retry 7 get ) 2>/dev/null | tail -1)"
-# The stub has no claim subcommand, so equivalence is asserted against a
-# hand-computed expectation for the claim half (label presence is unambiguous).
-[[ "${eq_batch7%% *}" == "2" ]] && pass "equivalence: #7 retry matches per-issue read" \
-  || fail "equivalence: #7 batch='${eq_batch7%% *}' per-issue='$per7'"
-[[ "${eq_batch8##* }" == "claimed" ]] \
-  && pass "equivalence: #8 claim matches label presence" \
-  || fail "equivalence: #8 batch='${eq_batch8##* }'"
+        cases = [(retry(seq), "conflict") for k in (2, 3) for seq in permutations("123", k)]
+        assert len(cases) == 12
+        cases += [(retry(seq), seq or "0") for seq in ("", "1", "2", "3")]
+        cases += [(retry("11"), "duplicate"), (["RIPER-RETRY-2", *retry("2")], "duplicate"),
+                  (["RIPER-RETRY-2"], "2"), (["entry riper-retry-3", "red, riper-retry-3"], "0"),
+                  (["riper-retry-2,other"], "invalid"), (retry("14"), "invalid"), (None, "unknown")]
+        cases += [(retry([k]), "invalid") for k in ("0", "4", "01", "x", "")]
+        rows = batch(dict(enumerate([labels for labels, _ in cases], 1)), *flags)
+        assert set(rows) == set(range(1, len(cases)+1)), rows
+        for n, (labels, expected) in enumerate(cases, 1):
+            assert compare(rows, n, labels) == expected, (tool, n, labels, expected, rows[n])
+            assert rows[n][-1] == ("unknown" if labels is None else "unclaimed")
+        print(f"PASS {tool} M1 0/12 false confirmations, M2 4/4 correct, {len(cases)-16} boundary cases")
+        for mode in ("truncated", "failure"):
+            assert get(7, retry("1"), mode) == "unknown"
+            cp, calls = invoke(data, "list", *flags, mode=mode)
+            assert cp.returncode and not cp.stdout and calls == [tool+" list"], (mode, cp, calls)
+        if tool != "gh":
+            cp, calls = invoke({7: retry("2")}, "list", *flags, mode="legacy")
+            assert not cp.returncode and "--strict" in cp.stderr and calls == [tool+" list"]*2, (cp, calls)
+            assert cp.stdout.splitlines()[-1].split() == ["#7", "(无)", "open", "title-7"], cp
+            for mode, labels, want in [("legacy", retry("2"), "2"), ("legacy", [], "0"),
+                                       ("legacy", retry("12"), ""), ("no-end", [], "")]:
+                cp, calls = invoke({7: labels}, "retry", 7, "get", mode=mode)
+                assert calls == [tool+" view 7"]*2 and cp.stdout.strip() == want, (mode, cp, calls)
+                assert (cp.returncode == 0) == bool(want), cp
+        print(f"PASS {tool} truncated and failed snapshots stop before output")
 
-# ---- (6) degraded platform: columns empty, never faked ---------------------
-setup glab-degraded https://gitlab.com/acme/demo.git glab
-printf 'p1\nriper-retry-2\n' > "$CASE/issues/9"
-degraded_out="$(run_list --state open --with-retry --with-claim 2>/dev/null)"
-if printf '%s\n' "$degraded_out" | grep -qE '(^|[[:space:]])0[[:space:]]|unclaimed'; then
-  fail "degraded platform faked retry/claim values"
-else
-  pass "degraded platform leaves retry/claim empty (no faked 0/unclaimed)"
-fi
 
-# ---- (7) case-variant retry label still parsed -----------------------------
-setup gh-casevariant https://github.com/acme/demo.git gh
-printf 'p1\nRIPER-RETRY-2\n' > "$CASE/issues/11"
-case_out="$(run_list --state open --with-retry 2>/dev/null)"
-case_val="$(printf '%s\n' "$case_out" | awk '$1=="#11"{print $5}')"
-[[ "$case_val" == "2" ]] && pass "case-variant retry label parsed (RIPER-RETRY-2 -> 2)" \
-  || fail "case-variant retry not parsed, got '$case_val'"
-
-echo "----------------------------------------"
-if [[ "$FAILS" -eq 0 ]]; then
-  echo "ALL PASS"
-  exit 0
-fi
-echo "FAILURES: $FAILS"
-exit 1
+with ThreadPoolExecutor(max_workers=3) as pool:
+    list(pool.map(matrix, hosts))
+print("ALL PASS")
+PY

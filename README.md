@@ -67,8 +67,8 @@ and follow the usual Issue, plan and review process.
   time. It is a source note, not authentication; a missing footer does not
   change intake, stage protection, or permissions.
 - Auto-pick on a bare `/iloop`: scans open issues read-only, orders them
-  `p0`→`p3` then by ascending number, skips blocked / retry-capped /
-  verified-but-open / claimed ones, and reports the candidate list with its reasoning and
+  `p0`→`p3` then by ascending number, skips blocked, verified-but-open and claimed issues,
+  as well as issues with a capped or unreliable [retry count](#check-qa-retries), and reports the candidate list with its reasoning and
   skipped items. It waits for your confirmation before loading any role, and
   handles exactly one issue per invocation.
 - Stage-aware dispatch: after checking whether intake is needed, a numbered
@@ -161,6 +161,21 @@ task render 1 '# Resume'
 Only the subshell opens fd 3 and sets the switch. Expect two v2 events with one run ID, distinct event IDs and a matching pause marker. Leaving the subshell disables capture. Resume starts a new run with a predecessor. In actual use first check the paused task, claim and Issue with `issue get 42 --strict`. Pass `unknown` if the predecessor lacks evidence. Direct unbound `git-ops.sh` remains v1 with independent IDs by default.
 
 Send authorized summaries with `task --role developer issue summary 42 2 "$body"`. Supply the title and text without a marker. If unsure of delivery, use the same arguments with `--recover` for read-only reconciliation. Stop on incomplete reads or conflicts. See the [event and summary contract](references/runtime-output.md) for platform limits and offline checks.
+
+## Check QA retries
+
+In builds with #120, use the task binding above in the target checkout. Substitute the actual issue number and role.
+
+```bash
+task --role reviewer issue list --state open --with-retry --with-claim
+task --role reviewer issue retry 42 get
+```
+
+A complete read with no retry label gives `0`. One valid label gives `1`, `2` or `3`. Auto-pick skips `3` and any `conflict`, `duplicate`, `invalid` or `unknown` row, explaining each skip. For these errors, `get` exits nonzero with no count. Stop if the whole batch is unreliable. Only an explicit legacy capability warning allows individual checks before selection.
+
+For a confirmed FAIL starting at 1, QA first publishes and verifies the unique review report, then calls `task --role reviewer issue retry 42 incr --expect 1` once. If the response is lost, stop. Check the original report, later changes and current count. If they confirm this round reached 2, complete only the missing handoff. Never replay the increment. See [event examples and recovery](references/runtime-output.md#retry-recovery).
+
+**Reset migration.** The old `issue retry 42 reset` is rejected. Only after the user explicitly authorizes clearing this issue, a planner, developer or reviewer can run `task --role reviewer issue retry 42 reset --confirm-reset 42` with their actual role. Replace both numbers together. The repeated number guards against mistakes. It cannot grant permission. Confirm an empty retry set before reporting the reset.
 
 ## Recalculate a reporting window
 

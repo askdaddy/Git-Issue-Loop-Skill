@@ -3,14 +3,12 @@
 # Two planes:
 #   (A) protocol contract — SKILL.md must route a bare /iloop to a read-only
 #       auto-pick (defaults instead of the three questions), with the ordering,
-#       the three skip states, the glab/tea degradation, the report fields, the
-#       confirm stop, and the two terminal branches all stated; the old
+#       skip reasons, degradation, report fields, confirm stop, and the two terminal branches all stated; the old
 #       "must ask three questions first" precondition must be gone.
 #   (B) data-availability — a mixed stub backlog proves every pick input
 #       (num / priority / status / retry) is obtainable from the read-only
 #       subcommands alone, and that applying the documented rules yields exactly
-#       one winner. Retry never appears in `issue list`, and the glab no-label
-#       column path is covered as the degradation case.
+#       one winner using the real batch output, plus glab fallback checks.
 # Run from repository root: bash test/iloop-bare-iloop-autopick-invariants.sh
 set -euo pipefail
 
@@ -81,172 +79,91 @@ has '/iloop help                   → 输出技能用法' "help row intact"
 has '挑选报告是对话内产物.*不落盘、不写 Issue 评论' "shared contract: pick report is not persisted as a stage artifact"
 
 # ===========================================================================
-# (B) data availability — stub gh + throwaway repo routed by origin hostname
-# ===========================================================================
+# (B) The agent owns the decision. Model its documented skips on actual CLI rows.
+has 'conflict.*duplicate.*invalid.*unknown.*跳过' "unreliable retries are skipped with a reason"
+has '显式点票.*计数异常.*停写' "explicit picks may not bypass uncertain counts"
+has '整批无法核实或截断则停止' "an untrustworthy batch halts selection"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/bin" "$WORK/ghproj" "$WORK/glabproj" "$WORK/lab" "$WORK/glablab"
-git -C "$WORK/ghproj" init -q
-git -C "$WORK/ghproj" remote add origin https://github.com/o/r.git
-git -C "$WORK/glabproj" init -q
-git -C "$WORK/glabproj" remote add origin https://gitlab.com/o/r.git
-
-cat > "$WORK/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${1:-} ${2:-}" == "auth status" ]]; then exit 0; fi
-if [[ "${1:-} ${2:-}" == "issue list" ]]; then
-  while IFS="$(printf '\t')" read -r n s t; do
-    [[ -z "${n:-}" ]] && continue
-    labs=""
-    [[ -f "$GH_LABELDIR/$n" ]] && labs="$(paste -sd, "$GH_LABELDIR/$n" 2>/dev/null)"
-    printf '%s\t%s\t%s\t%s\n' "$n" "$s" "$t" "$labs"
-  done < "$GH_ISSUES"
-  exit 0
-fi
-if [[ "${1:-} ${2:-}" == "issue view" ]]; then
-  num="${3:-}"
-  [[ -f "$GH_LABELDIR/$num" ]] && cat "$GH_LABELDIR/$num"
-  exit 0
-fi
-exit 0
-STUB
-cat > "$WORK/bin/glab" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "auth" ]]; then exit 0; fi
-if [[ "${1:-} ${2:-}" == "issue list" ]]; then
-  if [[ " $* " == *" --jq "* ]]; then echo "unknown flag: --jq" >&2; exit 1; fi
-  while IFS="$(printf '\t')" read -r n s t; do
-    [[ -z "${n:-}" ]] && continue
-    printf '#%s  %s\n' "$n" "$t"
-  done < "$GLAB_ISSUES"
-  exit 0
-fi
-if [[ "${1:-} ${2:-}" == "issue view" ]]; then
-  num="${3:-}"
-  printf 'title:\tstub\nstate:\topen\nlabels:\t%s\n' "$(paste -sd, "$GLAB_LABELDIR/$num" 2>/dev/null)"
-  exit 0
-fi
-exit 0
-STUB
-chmod +x "$WORK/bin/gh" "$WORK/bin/glab"
-
-# mixed backlog: 32 retry-capped, 33 blocked, 34 eligible p0 (no status label),
-# 31 p1, 35 p2 open-but-verified, 36 no priority at all.
-# Titles are deliberately neutral so column-content greps cannot match by accident.
-printf '%s\t%s\t%s\n' 31 OPEN 'alpha' 32 OPEN 'bravo' 33 OPEN 'charlie' \
-  34 OPEN 'delta' 35 OPEN 'echo' 36 OPEN 'foxtrot' > "$WORK/issues.tsv"
-printf '%s\n' p1 riper-plan   > "$WORK/lab/31"
-printf '%s\n' p0 riper-execute riper-retry-3      > "$WORK/lab/32"
-printf '%s\n' p0 riper-blocked                    > "$WORK/lab/33"
-printf '%s\n' p0 riper-retry-2                    > "$WORK/lab/34"
-printf '%s\n' p2 riper-verified                   > "$WORK/lab/35"
-printf '%s\n' riper-research                      > "$WORK/lab/36"
-printf '%s\n' p0 riper-execute riper-retry-3 > "$WORK/glablab/41"
-printf '%s\n' p1 riper-plan                  > "$WORK/glablab/42"
-printf '%s\t%s\t%s\n' 41 OPEN 'golf' 42 OPEN 'hotel' > "$WORK/gissues.tsv"
-
-# run <project> <ENV=v ...> -- <git-ops args...> — captures stdout only (rc kept in RC)
-RC=0; OUT=""
-run() {
-  local proj="$1"; shift
-  local envs=()
-  while [[ "$1" != "--" ]]; do envs+=("$1"); shift; done
-  shift
-  RC=0
-  # </dev/null: 循环内调用时隔离 stdin，避免继承 here-string 的剩余行
-  OUT="$( cd "$proj" && env "${envs[@]}" PATH="$WORK/bin:$PATH" bash "$GITOPS" "$@" 2>/dev/null </dev/null )" || RC=$?
-}
-pick_rows() { grep -E '^#[0-9]+' <<<"$OUT" || true; }
-
-echo "=== (B1) issue list enumerates candidates with priority and status ==="
-run "$WORK/ghproj" GH_ISSUES="$WORK/issues.tsv" GH_LABELDIR="$WORK/lab" -- issue list --state open
-if [[ "$RC" -eq 0 ]]; then pass "issue list exits 0"; else fail "issue list rc=$RC"; fi
-rows="$(pick_rows)"
-if [[ "$(printf '%s\n' "$rows" | wc -l | tr -d ' ')" -eq 6 ]]; then
-  pass "all 6 open candidates enumerated"
-else
-  fail "expected 6 rows, got: $(printf '%s\n' "$rows" | wc -l | tr -d ' ')"
-fi
-# C11 was superseded in #80: the list may now carry retry/claim when asked.
-# Default output must stay free of them, so the old assertion still guards
-# that the *default* column set is unchanged.
-if grep -q 'retry' <<<"$rows"; then
-  fail "retry leaked into default issue list output"
-else
-  pass "default issue list output still has no retry column"
-fi
-# sorted by priority then number: p0 group (#32,#33,#34) precedes p1 (#31)
-first_row="$(printf '%s\n' "$rows" | head -1)"
-if grep -q '^#32 ' <<<"$first_row"; then
-  pass "list ordering groups p0 ahead of p1/p2/#36"
-else
-  fail "unexpected first row: $first_row"
-fi
-
-echo "=== (B2) retry value is readable per issue, including the capped one ==="
-for pair in "32 3" "34 2" "31 0" "33 0"; do
-  set -- $pair
-  run "$WORK/ghproj" GH_ISSUES="$WORK/issues.tsv" GH_LABELDIR="$WORK/lab" -- issue retry "$1" get
-  got="$(grep -vE '^\[git-ops\]' <<<"$OUT" | tail -1)"
-  if [[ "$got" == "$2" ]]; then pass "retry get $1 → $2"; else fail "retry get $1 → '$got', want '$2'"; fi
+for cli in gh glab tea; do
+  cp "$ROOT/test/fixtures/retry_list_cli.py" "$WORK/$cli"
+  chmod +x "$WORK/$cli"
 done
+export PATH="$WORK:$PATH" HOME="$WORK" GIT_ALLOW_PROTOCOL=none GIT_CONFIG_NOSYSTEM=1
+unset PYTHONOPTIMIZE GIT_OPS_ROLE ILOOP_CONTEXT ILOOP_EVENTS_FD
+for host in github.com gitlab.com gitea.example.org; do
+  git init -q "$WORK/$host"
+  cd "$WORK/$host"
+  git remote add origin "https://$host/o/r.git"
+  python3 - "$GITOPS" "$host" <<'PY'
+from itertools import permutations
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
-echo "=== (B3) status/priority of every candidate readable via issue get ==="
-run "$WORK/ghproj" GH_ISSUES="$WORK/issues.tsv" GH_LABELDIR="$WORK/lab" -- issue get 33
-if grep -qx 'riper-blocked' <<<"$OUT"; then
-  pass "issue get exposes the blocked label (skip rule judgeable per issue)"
-else
-  fail "issue get 33 did not expose riper-blocked"
-fi
+ops, host = sys.argv[1:]
+data = {31: ["p1", "riper-plan"], 32: ["p0", "riper-execute", "riper-retry-3"],
+        33: ["p0", "riper-blocked"], 34: ["p0", "riper-retry-2"],
+        35: ["p2", "riper-verified"], 36: ["riper-research"], 37: ["p0", "riper-claimed"],
+        38: None, 39: ["p0", "riper-retry-1", "RIPER-RETRY-1"], 40: ["p0", "riper-retry-4"]}
+reasons = {32: "cap", 33: "riper-blocked", 35: "riper-verified", 37: "claimed",
+           38: "unknown", 39: "duplicate", 40: "invalid"}
+orders = [seq for k in (2, 3) for seq in permutations("123", k)]
+for n, order in enumerate(orders, 1):
+    data[n] = ["p0", *["riper-retry-"+x for x in order]]
+    reasons[n] = "conflict"
+Path("labels").write_text(json.dumps(data))
 
-echo "=== (B4) documented rules over read-only data select exactly one winner ==="
-# model of the protocol: own the ordering (p0→p3→无优先级, then number ascending),
-# skip riper-blocked / riper-retry-3 / riper-verified-open, take the first survivor.
-run "$WORK/ghproj" GH_ISSUES="$WORK/issues.tsv" GH_LABELDIR="$WORK/lab" -- issue list --state open
-eligible=""
-while IFS= read -r line; do
-  [[ "$line" == \#* ]] || continue
-  num="${line#\#}"; num="${num%% *}"
-  prio="$(printf '%s' "$line" | awk '{print $2}')"
-  stat="$(printf '%s' "$line" | awk '{print $3}')"
-  case "$prio" in p0) k=0 ;; p1) k=1 ;; p2) k=2 ;; p3) k=3 ;; *) k=4 ;; esac
-  skip=0
-  [[ "$stat" == "riper-blocked" || "$stat" == "riper-verified" ]] && skip=1
-  run "$WORK/ghproj" GH_ISSUES="$WORK/issues.tsv" GH_LABELDIR="$WORK/lab" -- issue retry "$num" get
-  [[ "$(grep -vE '^\[git-ops\]' <<<"$OUT" | tail -1)" == "3" ]] && skip=1
-  [[ "$skip" -eq 0 ]] && eligible="${eligible}${k}	${num}
-"
-done <<< "$(pick_rows)"
-won="$(printf '%s' "$eligible" | sort -t"$(printf '\t')" -k1,1n -k2,2n | head -1 | tr '\t' ':')"
-winner_count="$(printf '%s' "$eligible" | grep -c . || true)"
-if [[ "$won" == "0:34" ]]; then pass "pick resolves to #34 (p0, not blocked, retry=2)"; else fail "pick resolved to '$won', want '0:34'"; fi
-if [[ "$won" == "4:36" ]]; then fail "(无) priority candidate outranked p0 — ordering not owned by the pick step"; fi
-if [[ "$winner_count" -ge 2 ]]; then pass "eligibility kept other valid candidates ($winner_count: #31/#34/#36)"; else fail "expected ≥2 eligible, got $winner_count"; fi
-for n in 32 33 35; do
-  if printf '%s' "$eligible" | grep -q "	${n}$"; then
-    fail "#${n} should have been skipped but was eligible"
-  else
-    pass "#${n} skipped by the documented rules"
-  fi
+
+def read(*args, mode="ok"):
+    cp = subprocess.run(["bash", ops, "issue", *map(str, args)], text=True,
+                        env=dict(os.environ, MODE=mode), capture_output=True, timeout=30)
+    assert cp.returncode == 0, cp
+    return cp.stdout
+
+
+def listing(*flags, mode="ok"):
+    return [line.split() for line in read("list", "--state", "open", *flags, mode=mode).splitlines()
+            if line.startswith("#")]
+
+
+# #80 supersedes the old per-issue path. Skip everything untrusted before ranking.
+batch = listing("--with-retry", "--with-claim")
+calls = Path("calls").read_text().splitlines()
+assert len(calls) == 1 and calls[0].endswith(" list"), calls
+assert len(batch) == len(data) and batch[0][0] == "#1", batch
+eligible, skipped = [], {}
+for ticket, priority, status, title, retry, claim in reversed(batch):
+    n = int(ticket[1:])
+    if status in ("riper-blocked", "riper-verified"):
+        skipped[n] = status
+    elif retry not in ("0", "1", "2"):
+        skipped[n] = "cap" if retry == "3" else retry
+    elif claim != "unclaimed":
+        skipped[n] = claim
+    else:
+        eligible.append((["p0", "p1", "p2", "p3", "(无)"].index(priority), n))
+assert skipped == reasons, skipped
+assert sorted(eligible) == [(0, 34), (1, 31), (4, 36)], eligible
+print(f"PASS {host} batch protocol: #34, #31, #36 eligible; 12 conflicts + 7 distinct skips")
+
+if host == "github.com":
+    assert listing() == [row[:-2] for row in batch]
+    for n, k in ((32, 3), (34, 2), (31, 0), (33, 0)):
+        assert read("retry", n, "get").strip() == str(k)
+    assert "riper-blocked" in read("get", 33)
+if host == "gitlab.com":
+    Path("labels").write_text(json.dumps({41: ["p0", "riper-execute", "riper-retry-3"]}))
+    assert listing(mode="legacy")[0][1] == "(无)"
+    page = read("get", 41, "--strict", mode="legacy")
+    assert "p0" in page and "riper-retry-3" in page
+PY
 done
-
-echo "=== (B5) glab degradation: list hides labels, issue get restores them ==="
-run "$WORK/glabproj" GLAB_ISSUES="$WORK/gissues.tsv" GLAB_LABELDIR="$WORK/glablab" -- issue list --state open
-if grep -F '(无)' <<<"$OUT" | grep -q '^#41'; then
-  pass "glab list shows (无) placeholders (pick would be blind without degradation path)"
-else
-  fail "expected (无) placeholder rows, got: $(pick_rows)"
-fi
-run "$WORK/glabproj" GLAB_ISSUES="$WORK/gissues.tsv" GLAB_LABELDIR="$WORK/glablab" -- issue get 41 --strict
-if grep -q 'p0' <<<"$OUT" && grep -q 'riper-retry-3' <<<"$OUT"; then
-  pass "degraded platform still yields real labels via issue get (C10 path works)"
-else
-  fail "issue get 41 missing real labels on glab path"
-fi
 
 if [[ "$FAILS" -ne 0 ]]; then
   echo "RESULT FAIL count=$FAILS"
   exit 1
 fi
 echo "RESULT PASS count=0"
-exit 0

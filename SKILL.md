@@ -32,7 +32,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 **裸 `/iloop`（无任何参数）进入时，自动挑选最该处理的 Issue**，三项信息取默认值、不再向用户追问：
 
-1. **目标 Issue**：由 §3.0.1 第 0 层的「自动挑选」子程序选出唯一一个候选（p0→p3、同优先级编号升序，跳过阻塞与重试超限）。
+1. **目标 Issue**：由 §3.0.1 第 0 层的「自动挑选」子程序选出唯一一个候选（p0→p3、同优先级编号升序，跳过阻塞、重试达上限或计数异常的票）。
 2. **执行范围**：默认所选 Issue 的**完整闭环**（按其当前阶段 0 帧切入 → 验收与PR交付后关闭，或在缺口/阻塞处停止）；**每次调用只处理 1 个**，推进下一个需再敲一次 `/iloop`。
 3. **落盘方式**：沿用默认——阶段文档主路径写回 Issue 评论，仅当远程 Issue 不可用时降级写入本地 `docs/issues/<N>/`；QA 测试脚本默认 `test/`。
 
@@ -216,7 +216,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 - `--role planner issue priority N none`：显式清空所有大小写优先级变体。
 - `--role <角色> issue status N none`：只可清当前角色有权设置的实际状态；若混有任一无权状态，删除前整体拒绝。无角色或未知角色不能清空；环境变量角色沿用现有解析规则。
 - none 是有明确理由的修复动作，不是正常闭环/接入的默认步骤。先记录理由与权限，再执行；不借此清合法阶段、retry/claim 或绕过终态保护。保留其他标签，删除后回读确认；空族幂等。读取、删除失败或族残留时停止报告已做/未确认，不盲重试、不回滚他人改动；跨请求无事务/CAS。
-- 重试仍用 `issue retry N reset`，按既有授权规则，不自动清零。不支持用 issue label 绕过受管族。
+- 重置须按下文第（3）项明确确认票号。禁止自动清零或用 `issue label` 绕过受管族。
 - 本功能不提供清理历史 PR 标签的例外；PR 上的误标签仍交维护者另行处理。
 
 ### 1.2 标签体系
@@ -246,15 +246,15 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 **（3）重试计数族（排他，持久化 QA 审查 FAIL 的轮次）**
 
-`riper-retry-1` → `riper-retry-2` → `riper-retry-3`（同时只存在一个，达 3 即上限）。把"已重试几次"落到 Issue 标签上，避免依赖 Agent 跨会话记忆。
+完整读取标签后按全名、不区分大小写判断。无本族为 0，唯一的 `riper-retry-1`、`riper-retry-2` 或 `riper-retry-3` 对应 1、2、3。多值 `conflict`、同值重复（含大小写变体）`duplicate`、非法后缀 `invalid` 和无法读全 `unknown` 均须停写。禁止选末值、取最大值或自动清理冲突。
 
-| 操作 | 可设置角色 | 说明 |
-|------|-----------|------|
-| `issue retry <N> incr` | **仅 QA（reviewer）** | 审查 FAIL 退回 `riper-plan` 时登记 +1；当前已为 `riper-retry-3` 时拒绝并提示转 `riper-blocked` |
-| `issue retry <N> get` | 三角色（只读） | 输出当前 K（无 retry 标签输出 `0`），供判定是否超限 |
-| `issue retry <N> reset` | 三角色 | 清零（移除全部 `riper-retry-*`），仅用户明确授权重置时用；恢复、接入或重新调用不得自动清零 |
+| 操作 | 角色 | 用法 |
+|------|------|------|
+| `issue retry <N> get` | 只读 | 成功输出 K，异常时非零退出，标准输出无计数 |
+| `issue retry <N> incr --expect <K>` | 仅 QA（reviewer） | 以本轮正式报告的原 K 为准，0–2 可递增，3 拒绝。按 §3.7 登记 |
+| `issue retry <N> reset --confirm-reset <N>` | planner、developer、reviewer | 仅当用户明确授权重置本票时执行，两个票号必须一致。已空不写，回读完整空族才确认 |
 
-唯一入口：`./scripts/git-ops.sh --role reviewer issue retry <N> <incr|get|reset>`（脚本自动排他清理同族）。`issue label` 子命令被禁止触碰本族。
+含 #120 的版本拒绝旧命令 `issue retry N reset`。迁移时逐票核对用户授权，再传确认参数，参数本身不授予权限。接入、恢复、重新调用均不得自动重置。写入非零立即停止分发，记录原错误和实际观察，不回滚。详见[重试事件与恢复](references/runtime-output.md#retry-recovery)。
 
 **（4）认领族（受管，不排他，多会话互斥信号）**
 
@@ -290,7 +290,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 |判定|证据条件|后续|
 |---|---|---|
 |PASS|当前基线的验收项已实际验证满足，且无确认越界|全部 PASS 后才能进入集成交付|
-|FAIL|实际证据证明违反冻结验收或角色/计划边界|QA 登记一次该轮失败，退 plan；PM 确认或修订后开发继续|
+|FAIL|实际证据证明违反冻结验收或角色/计划边界|QA 按 §3.7 核对原计数，登记后退 plan，原计数已满则 blocked|
 |无法验证|环境、权限或证据不足，不能确定是否满足|保留未知；不当产品失败，不因此增加 retry，不得判全部通过|
 
 不能用后续建议新增验收；明确越界仍可 FAIL。同一审查轮次多个失败只增加一次 retry；已记录的同一报告恢复不重复增加。重试3表示自动重试预算已用完；恢复须核验既有记录，不通过接入/重跑/reset绕过。
@@ -354,9 +354,11 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 **自动挑选**：只读、无角色、不写回 Issue。用户显性指定编号 / 目标 / 阶段意图时不触发本路径。
 
-1. **取候选四元组**（仅经 `git-ops.sh` 只读子命令；**禁止**为此提前加载任何 `roles/*.md`，禁止写状态/写标签/写评论）：一次调用 `issue list --state open --with-retry --with-claim` 即可拿到编号、优先级、RIPER 状态、retry 值与认领状态——这四项本就都在同一份列表的标签列里，**不要**再逐个调 `issue retry <N> get` / `issue claim <N> get`。本条**取代原 C11**（数据源分离）：retry / 认领此前要求逐条读取，现默认从列表列取；两族仍不进 RIPER 状态列。glab 结构化列表可按完整标签名筛选。已知空标签仍参与筛选，无阶段标签时显示平台开闭状态。旧版 glab 明确不支持结构化选项或 tea 无标签列时才降级，retry 与 claim 两列为空，标签筛选不可用。此时改逐条 `issue get <N> --strict` 读真实标签并逐个读 retry / 认领，并在报告中**标注该降级依据**，禁止按 `(无)` 占位静默误选。
+1. **一次批量读取**。**禁止**为此提前加载任何 `roles/*.md`，禁止写状态/写标签/写评论。调用 `issue list --state open --with-retry --with-claim` 即可拿到编号、优先级、RIPER 状态、retry 值与认领状态。正常列表**不要**再逐个调 `issue retry <N> get` 或 `issue claim <N> get`，本条**取代原 C11**。已知空标签仍可筛选，无阶段时显示平台开闭状态。
+   - 请求失败、整批无法核实或截断则停止并丢弃部分输出。仅旧 CLI 明确提示缺少结构化选项时可降级，此时 retry 与 claim 两列为空，标签筛选不可用。改逐条 `issue get <N> --strict` 读真实标签，逐个读 retry 和认领，并在报告中**标注该降级依据**，禁止按 `(无)` 占位静默误选。
 2. **排序**：p0 → p1 → p2 → p3 → 无优先级；同键按编号升序（更老的先收尾）。无标签/未分类/来源 unknown 的候选必须展示，标注需接入；此时不分析业务代码、不修标签。该顺序由本步负责，不依赖 `issue list` 的打印顺序。
-3. **跳过规则**：`riper-blocked`（等人工介入）、`riper-retry-3`（重试超限）、`riper-verified` 但未关闭（异常态，仅提示人工关闭/重开，不改状态）、`riper-claimed`（已被其他会话认领，`issue claim <N> get` 输出 `claimed`），四者均不参选并须写明原因。陈旧认领只报告、不自动抢占（抢占属影响他人工作的动作，交回用户）。
+3. **跳过规则**。跳过 `riper-blocked`（等人工介入）、`riper-retry-3`（重试超限）、`riper-verified` 但未关闭（异常态，仅提示人工关闭/重开，不改状态）、`riper-claimed`（已被其他会话认领，`issue claim <N> get` 输出 `claimed`）。陈旧认领只报告、不自动抢占。
+   - retry 显示 `conflict`、`duplicate`、`invalid`、`unknown` 或补查后仍无法核实的票也须跳过。逐票列明原因，单票异常不影响其余可靠候选。
 4. **呈报并等确认**：输出候选清单，每条含 `编号 / 优先级 / RIPER 状态 / retry 值 / 认领状态 / 是否跳过及原因`，末行给出选中项与一句话理由；**停在此处等用户确认或改选**，不得选完直接开工。改选任一编号等同显式 `/iloop <编号>`，重新进第 1 层分发。
 5. **终止分支**：无 open Issue → 报告空态并指向 `[G]` 目标登记，**禁止**自动建 Issue、不加载角色；全部候选被跳过 → 报告各自卡点原因后停止，不改任何状态（对齐 `riper-blocked 不参与前进`）。
 6. 挑选报告是对话内产物，**不落盘、不写 Issue 评论**（避免污染 Issue 这一唯一事实来源）。
@@ -365,7 +367,9 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 #### 第 1 层：阶段分发（Issue 证据）
 
-对编号 N 执行 `./scripts/git-ops.sh issue get <N> --strict`（此时仍无角色；`get` 不限角色）。正文或评论读取失败即暂停，禁止将部分输出当完整依据。从标签读取唯一 `riper-*`、`p0`–`p3`、`riper-retry-*`。用下列标记扫描评论与降级文件 `docs/issues/<N>/`（命中只视为候选产物，不证明有效或冻结）：
+对编号 N 执行 `./scripts/git-ops.sh issue get <N> --strict`（此时仍无角色；`get` 不限角色）。正文或评论读取失败即暂停，禁止将部分输出当完整依据。从标签核对阶段、优先级和认领，阶段或优先级多值时暂停。用 `issue retry <N> get` 核对计数。显式点票、改选和恢复也受保护。计数异常、与本票证据不符或读取不全则停写，报告原因，不进入接入或执行。读到 3 时禁止再自增，先核对 §3.7 的原报告与交接，不得借改选、重跑或重置绕过上限。
+
+用下列标记扫描评论与降级文件 `docs/issues/<N>/`（命中只视为候选产物，不证明有效或冻结）：
 
 | 产物 | 评论或文件标记 |
 |------|----------------|
@@ -385,7 +389,7 @@ PM 按 templates/intake.md 先查证、评论待确认问题/标签建议，再�
 
 **有效性核验**：标题标记只定位候选；按评论时间与明确修订关系找到当前基线，检查所属 Issue、原始需求/验收范围、内容完整性、待解问题、计划冻结记录与代码基线适用性。新评论不自动取代旧基线；相互冲突或无法确定有效版本时暂停澄清，不把标题、空模板、旧 PASS 当有效证据。
 
-**证据阶段**：以下 spec/design/plan 均指有效产物。仅首版或明确替代当前基线的成功阶段产物推进；FAIL 后最新 plan 的 PM 确认/修订必须晚于对应失败报告，否则仍属修计划。无 spec → 早于研究；有 spec 无 design → 研究完成；有 design 无 plan → 创新完成；有冻结 plan → 计划完成；有 verify-report 或 retry>0 且状态为 `riper-plan` → FAIL 回退修计划（不要当第一版 plan 来写）。
+**证据阶段**：以下 spec/design/plan 均指有效产物。仅首版或明确替代当前基线的成功阶段产物推进；FAIL 后最新 plan 的 PM 确认/修订必须晚于对应失败报告，否则仍属修计划。无 spec → 早于研究；有 spec 无 design → 研究完成；有 design 无 plan → 创新完成；有冻结 plan → 计划完成；`riper-plan` 上若有报告或 retry>0，须按 §3.7 核对本轮 FAIL 与交接记录。已确认退回才由 PM 接手，证据冲突或不全时暂停，禁止仅凭计数重写计划。
 
 **先保护终态与协调信号，再核验产物决定切入点**。有效 spec 完成后可由 research 进入 innovation，有效 design 完成后可由 innovation 进入 plan；已冻结 plan 且非 FAIL 修订中可由 plan 进入 execute，按 C6 对齐状态，避免停在同阶段反复分发。证据不足时以证据支持的阶段限制超前标签；不能机械取 min 而阻止已完成阶段合法前进。标签超前于产物时，以产物为准往回退（例如标了 `riper-execute` 但没有 plan → `[P]`）。
 
@@ -504,7 +508,7 @@ Issue(编号 N)
 1. **加载角色**：先读 `references/lazy-ladder.md`，再读 `roles/reviewer.md`，切换为 QA。
 2. 对照计划（Issue 评论中的 plan，或降级产生的本地 `plan.md`）每一步的验收标准，**以黑盒方式**执行测试与代码审查（读代码属只读，禁止修改业务代码，T0）。PASS/FAIL/无法验证按 §2.1 判定，只认验收标准 + 越界行为（多余功能或未批准新依赖）；多碰文件本身不 FAIL。
 3. 如需编写测试脚本，默认生成到 `test/` 目录（用户显性指定时以用户为准）。
-4. 按 `templates/verify-report.md` 生成 verify-report 全文并评论写回 Issue：逐项判定、证据、项目文档复核（§0.1）、失败原因分析；附加检查含可删清单（`delete:` / `stdlib:` / `native:` / `yagni:` / `shrink:`），**不单独 FAIL、不阻塞判定、不计入重试**。
+4. 确认存在 FAIL 时先检查本轮是否已有报告。已有报告按 §3.7 恢复，禁止重复发布。首次登记前核对原 K。按 `templates/verify-report.md` 生成 verify-report 全文并评论写回 Issue，含逐项判定、证据、项目文档复核（§0.1）、失败原因分析。附加检查含可删清单（`delete:` / `stdlib:` / `native:` / `yagni:` / `shrink:`），**不单独 FAIL、不阻塞判定、不计入重试**。
 5. 仅当远程 Issue 不可用时降级写入 `docs/issues/<N>/verify-report.md`，恢复后在评论中引用。
 
 ### 3.7 状态判定（Loop Control）
@@ -519,12 +523,12 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
   5. 释放认领：`./scripts/git-ops.sh issue claim <N> release`（移除 `riper-claimed` + 释放评论；闭环终态不再占用该 Issue）。
   6. 闭环终点反馈询问：`bash <Skill根>/scripts/feedback.sh list` 若待上报队列非空，向用户呈报一次并询问是否按 §3.8 上报（拒绝=`dismiss`，"以后再说"=保持 pending；仅 pending 非空才询问，stdout 为 `0` 时看 stderr 的「另有 N 条」提示）。
 - **无法验证且无已确认 FAIL**：不设置 verified、不关闭、不增加 retry；报告缺失环境/证据、已完成项与恢复条件。无法推进时由开发/QA 按权限转 blocked 并释放认领，恢复后严格重读与分发。
-- **存在已确认 FAIL**（即使同时有无法验证项）：
-  1. 登记重试计数（**防死循环：最多重试 3 次**）：`./scripts/git-ops.sh --role reviewer issue retry <N> incr`（排他写入 `riper-retry-K`，不依赖 Agent 记忆）；
-  2. QA 退回计划：`./scripts/git-ops.sh --role reviewer issue status <N> riper-plan`，并评论失败分析；
-  3. PM 核对根因：计划有误才修订并登记；仅实现缺陷则评论确认冻结基线仍有效和重做范围，不改验收标准。PM 不能写 execute，切开发后由开发对齐状态；
-  4. 重新走 [E] → [R]。
-- **重试已达上限仍有 FAIL**（`./scripts/git-ops.sh --role reviewer issue retry <N> get` 返回 `3`，此时 `incr` 也会被拒绝）：停止循环，`./scripts/git-ops.sh --role reviewer issue status <N> riper-blocked`，在 Issue 下评论说明卡点，并 `./scripts/git-ops.sh issue claim <N> release` 释放认领（本会话不再持有，待人工介入后可重新认领），等待人工介入。
+- **存在已确认 FAIL**（含同时有无法验证项）时，先核实报告，再决定计数与交接。
+  1. QA 用 `issue retry <N> get` 取得本轮原 K，在正式报告中列明仓库、工单、计划版本、审查 SHA、原 K 和目标（K+1 或上限阻塞）。按 §3.6 写回并严格核对唯一的报告评论 ID 和正文，关联本轮交接。缺少可验证的报告定位、已有同轮记录或后续变动时，先走下方恢复核对。
+  2. 原 K 为 0–2 时，首次登记仅由 QA 调用 `--role reviewer issue retry <N> incr --expect <K>`。多个 FAIL 共用该次登记。记录原报告链接、退出码、实读与未确认项。非零立即暂停，不能按新读到的数字重算目标。成功并确认目标才退 `riper-plan`，包括本轮 `2→3`。PM 核对失败根因，计划有误才修订，仅实现缺陷则确认原计划有效和重做范围，再交开发走 [E] → [R]。
+  3. 仅当**新一轮从 3 开始仍 FAIL** 且证据一致时，停止循环，不自增。QA 设 `riper-blocked`，评论说明卡点，按认领回执规则释放认领，等待人工介入。
+
+**同轮恢复**。按[报告核对规则](references/runtime-output.md#retry-recovery)严格重读原票、该报告及后续记录和当前计数。仅在能唯一定位本轮、证据一致且已达目标时补缺失的交接。归属不明、请求可能已发但未证实目标或清理后中断时暂停。恢复不重放自增、不自动清零。
 
 ## 3.8 运行时反馈闭环
 
@@ -584,7 +588,9 @@ Agent 在启动/分发、阶段交接、暂停、恢复、结束时按 [阶段�
 ./scripts/git-ops.sh labels init                                  → 初始化 15 个内置标签并规范化仓库级优先级大小写变体（幂等；新仓库首次必跑）
 ./scripts/git-ops.sh issue list [--state open|closed|all] [--status <riper-*>] [--priority <p0..p3>]
                                                                   → 列出 Issue，按优先级 p0→p3 排序（glab 支持结构化筛选，缺少标签能力时显式降级）
-./scripts/git-ops.sh --role reviewer issue retry <N> <incr|get|reset> → 重试计数持久化（incr 仅 QA；get/reset 不限角色）
+./scripts/git-ops.sh --role <角色> issue retry <N> get              → 核对计数
+./scripts/git-ops.sh --role reviewer issue retry <N> incr --expect <K> → QA 按正式报告原 K 首次登记
+./scripts/git-ops.sh --role <角色> issue retry <N> reset --confirm-reset <N> → 仅限用户明确授权重置本票
 ./scripts/git-ops.sh issue claim <N> <claim|release|get>          → 认领互斥（非排他 riper-claimed；claim 写标签+审计评论，已认领则拒绝抢占；release 释放；get 读 claimed/unclaimed）
 ./scripts/git-ops.sh guard <role> [N]                             → 可写区域越界自检（提交前必跑；越界 exit 1；给出 N 则同时校验当前分支是否为 riper/<N>）
 ./scripts/git-ops.sh smoke read [N]                               → 只读验证当前仓库的 Issue 读取路径，可指定编号

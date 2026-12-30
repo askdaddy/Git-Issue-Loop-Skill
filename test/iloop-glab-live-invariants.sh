@@ -71,9 +71,13 @@ assert not listing("--state", "closed", "--priority", "p3", rows=rows)
 assert not listing("--priority", "p0", "--status", "riper-research", rows=rows)
 assert len(listing("--priority", "p3", rows=rows)) == 2
 assert listing("--status", "riper-research", rows=rows)[0][0] == "#11"
-for mode in ("network", "broken"):
-    out, _, calls = run(mode, "--state", "all", rows=[rows[0], {"iid": 12, "state": "opened",
-                          "title": "missing labels"}], success=False)
+mixed = [rows[0], {"iid": 12, "state": "opened", "title": "missing labels"}, rows[2]]
+batch = listing("--state", "all", "--with-retry", "--with-claim", rows=mixed)
+assert [(row[0], *row[-2:]) for row in batch] == [
+    ("#7", "2", "claimed"), ("#11", "0", "unclaimed"), ("#12", "unknown", "unknown")], batch
+for mode in ("network", "truncated", "broken"):
+    bad = [rows[0], dict(rows[2], iid=0)] if mode == "broken" else mixed
+    out, _, calls = run(mode, "--state", "all", rows=bad, success=False)
     assert "#11" not in out and calls.count("issue list") == 1
 out, _, _ = run("legacy", "--priority", "p0", "--with-claim", "--with-retry")
 assert "legacy title" in out and "--strict" in out and "unclaimed" not in out and "1 day ago" not in out

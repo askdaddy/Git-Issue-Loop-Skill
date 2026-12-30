@@ -78,17 +78,18 @@ elif cmd in (["label", "list"], ["labels", "list"]):
 elif cmd == ["issue", "list"] or cmd == ["issues", "--state"]:
     if mode == "list-error":
         sys.exit(3)
-    if mode == "empty":
-        sys.exit(0)
     if mode == "bad-format":
         print("│ 7 │ unexpected │")
-    elif tool == "glab":
-        print("__ILOOP_LIST_OK__")
-        print("7\topen\t" + private + "\t-")
     elif tool == "tea":
-        print("index\ttitle\tstate\tlabels\n7\t" + private + "\topen\tbug")
+        assert option("--output") == "json" and option("--fields") == "index,title,state,labels"
+        print(json.dumps([] if mode == "empty" else [
+            {"index": 7, "title": private, "state": "open", "labels": [{"name": "bug"}]}]))
     else:
-        print("7\tOPEN\t" + private + "\tbug")
+        assert "__ILOOP_LIST_OK__" in option("--jq")
+        print(0 if mode == "empty" else 1)
+        if mode != "empty":
+            print("7\topen\t" + private + "\t-")
+        print("__ILOOP_LIST_OK__")
 elif cmd == ["issue", "view"] or args[0] == "issues":
     number = args[1] if tool == "tea" else args[2]
     if "--comments" in args:

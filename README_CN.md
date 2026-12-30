@@ -34,7 +34,7 @@ Skill 通过官方 CLI 支持 GitHub、GitLab、Gitea 和 Forgejo：分别是 `g
 - `/iloop` 入口，可执行完整 RIPER 闭环、仅计划、验收、环境自检，或 `help`（输出用法速览 + 本地已安装版本）。
 - 会话粘性 buffer：一次有效调用后，提问、等待确认或报告阻塞都只是**挂起**而非退出；用户回复即回到同一 Issue、阶段、角色与执行范围继续。只有 `/iloop exit` / `退出 iloop` 等显性指令或新会话才离开；退出默认保留认领，不自动改 Issue 状态。
 - Issue 正文来源标记：经 `git-ops.sh issue create` 创建的 Issue 自动追加可见页脚，包含 Skill 仓库 URL、版本、短 SHA、角色、入口与 UTC 时间；它是来源说明而非身份认证，缺失不改变接入、阶段保护或权限判定。
-- 裸 `/iloop` 自动挑选：只读扫描 open Issue，按 `p0`→`p3`、同优先级编号升序排序，跳过阻塞 / 重试超限 / 已验收未关闭 / 已认领者，呈报候选清单、选择理由与跳过项；**等用户确认后**才加载角色，且每次调用只处理 1 个 Issue。
+- 裸 `/iloop` 自动挑选：只读扫描 open Issue，按 `p0`→`p3`、同优先级编号升序排序，跳过阻塞、[重试达上限或计数异常](#核对-qa-重试计数)、已验收未关闭及已认领的工单，呈报候选清单、选择理由与跳过项；**等用户确认后**才加载角色，且每次调用只处理 1 个 Issue。
 - 启动分发：编号入口先判断接入需要，再按 RIPER 状态与阶段产物续跑。外部或来源未知的报告先由 Planner 查证、最小修正标签，保留合法进度。
 - 启动时对照官方仓库最高稳定 tag 检查 Skill 是否有更新；有则询问是否升级，不自动切换。
 - 目标直入：给 `/iloop` 一句目标而非 Issue 编号，Planner 会整理草稿、经确认后创建 Issue 并设优先级，再经分发进入闭环（新建 Issue 会落入研究）。
@@ -72,6 +72,21 @@ task render 1 '# Resume'
 仅子 shell 打开 fd 3 和开关。应看到两条 v2 事件，共用一个运行编号，事件编号不同，暂停摘要与事件同号。退出子 shell 即停止采集。恢复后换号并引用前序。实际恢复先以 `issue get 42 --strict` 核对挂起目标和认领，前序无证据时传 `unknown`。直接调用未绑定的 `git-ops.sh` 仍为 v1，默认各自生成编号。
 
 获准后用 `task --role developer issue summary 42 2 "$body"` 发布摘要，只传标题和正文。回执不明时用相同参数加 `--recover` 只读核对，冲突或读取不全时停止。平台限制与离线复测见[事件与摘要契约](references/runtime-output.md)。
+
+## 核对 QA 重试计数
+
+以下适用于含 #120 的源码。沿用上文绑定的 `task`，在目标仓库中将 42 和角色换成实际值。
+
+```bash
+task --role reviewer issue list --state open --with-retry --with-claim
+task --role reviewer issue retry 42 get
+```
+
+标签读全且无重试标签时返回 `0`，唯一合法标签返回 `1`、`2` 或 `3`。自动选票跳过 3 和异常行，逐票说明原因。多值 `conflict`、同值重复 `duplicate`、非法值 `invalid` 或读取不全 `unknown` 时，单票 `get` 非零退出且不输出数字。整批不可信则停止。仅在旧 CLI 明确提示缺少能力时才逐票补查后选择。
+
+若原计数为 1 且确认 FAIL，QA 先发布并核实唯一的正式报告，再执行一次 `task --role reviewer issue retry 42 incr --expect 1`。丢回执时暂停，核对原报告、后续变动和现值。若证据一致且确认本轮已到 2，只补缺失交接，禁止重放自增。详见[事件示例与恢复](references/runtime-output.md#retry-recovery)。
+
+**重置命令迁移**。旧的 `issue retry 42 reset` 会被拒绝。仅当用户明确授权重置本票后，planner、developer 或 reviewer 才可按实际角色执行 `task --role reviewer issue retry 42 reset --confirm-reset 42`。两处票号一同替换，重复票号只能防误触，不能授予权限。回读确认本族为空才报告已清零。
 
 ## 按窗口复算
 

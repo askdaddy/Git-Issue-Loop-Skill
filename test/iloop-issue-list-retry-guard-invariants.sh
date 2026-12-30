@@ -46,15 +46,16 @@ if [[ "${1:-} ${2:-}" == "label list" ]]; then
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue list" ]]; then
-  # emit num<TAB>state<TAB>title<TAB>comma-labels (mirrors gh --jq @tsv output)
+  awk 'END{print NR}' "${GH_ISSUES:-/dev/null}"
   while IFS="$(printf '\t')" read -r n s t; do
     [[ -z "${n:-}" ]] && continue
     labs=""
     if [[ -f "${GH_LABELDIR:-/dev/null}/$n" ]]; then
       labs="$(paste -sd, "${GH_LABELDIR}/$n" 2>/dev/null)"
     fi
-    printf '%s\t%s\t%s\t%s\n' "$n" "$s" "$t" "$labs"
+    printf '%s\t%s\t%s\t-%s\n' "$n" "$s" "$t" "${labs:+,$labs}"
   done < "${GH_ISSUES:-/dev/null}"
+  echo __ILOOP_LIST_OK__
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
@@ -136,10 +137,17 @@ if [[ "${1:-} ${2:-}" == "issue list" ]]; then
 fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
   num="${3:-}"
+  if [[ "$*" == *"__ILOOP_LABELS_OK__"* ]]; then
+    if [[ "${LEGACY_DETAIL:-}" == yes ]]; then echo "unknown flag: --jq" >&2; exit 1; fi
+    awk -F, '{print NF; for(i=1;i<=NF;i++) print $i}' "$GLAB_LABELDIR/$num"
+    echo __ILOOP_LABELS_OK__
+    exit 0
+  fi
   printf 'title:\tstub\nstate:\topen\n'
   if [[ -f "${GLAB_LABELDIR:-/dev/null}/$num" ]]; then
     printf 'labels:\t%s\n' "$(cat "${GLAB_LABELDIR}/$num")"
   fi
+  printf '%s\n' '--' 'labels: riper-retry-3'
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue update" ]]; then
@@ -177,6 +185,14 @@ cat > "$WORK/teabin/tea" <<'STUB'
 # replaying the real JSON is what stops "stub green, live broken".
 if [[ "${1:-}" == issues && " $* " == *" --output json "* && "${2:-}" =~ ^[0-9]+$ ]]; then
   [[ "${STUB_LOG:-}" ]] && echo "$*" >> "${STUB_LOG}"
+  if [[ " $* " == *" --fields labels "* ]]; then
+    awk -F, '{
+      printf "{\"labels\":["
+      for (i=1; i<=NF; i++) printf "%s{\"name\":\"%s\"}", (i==1 ? "" : ","), $i
+      print "]}"
+    }' "$TEA_LABELDIR/$2"
+    exit 0
+  fi
   printf '{\n\t"id": %s,\n\t"index": %s,\n\t"title": "stub issue %s",\n\t"state": "open"\n}\n' \
     "$(( ${2} + 100 ))" "${2}" "${2}"
   exit 0
@@ -221,7 +237,8 @@ if [[ "${1:-}" == "issues" ]]; then
     fi
     exit 0
   fi
-  # list
+  # Only an explicit unsupported option permits the legacy list.
+  if [[ " $* " == *" --output "* ]]; then echo "flag provided but not defined: --output" >&2; exit 1; fi
   while IFS="$(printf '\t')" read -r n s t; do
     [[ -z "${n:-}" ]] && continue
     printf '#%s  %s\n' "$n" "$t"
@@ -331,7 +348,8 @@ printf '%s' "$ERR" | grep -qi 'glab\|tea\|标签' && pass "glab emits label-unav
 export TEA_LABELDIR="$WORK/tealab" TEA_ISSUES="$WORK/teaissues.tsv" TEA_LABELS="$WORK/tearepolabels"
 mkdir -p "$TEA_LABELDIR"; printf '%s\n' $ALL15 > "$TEA_LABELS"
 printf '1\topen\talpha\n' > "$TEA_ISSUES"
-probe "$TEA_REPO" "$WORK/teabin" issue list
+probe "$TEA_REPO" "$WORK/teabin" issue list --with-retry --with-claim
+[[ "$OUT" == *'#1'* && "$OUT" != *unclaimed* && "$ERR" == *--strict* ]] || fail "tea legacy fields or warning: $OUT $ERR"
 [[ "$RC" -eq 0 ]] && pass "tea issue list exit 0 (degraded)" || fail "tea issue list rc=$RC"
 
 echo "=== (c-1c) routing evidence: issue list calls each platform's CLI ==="
@@ -360,17 +378,26 @@ printf '%s' "$ERR" | grep -q 'riper-blocked' && pass "cap error mentions riper-b
 grep -Fxq 'riper-retry-3' "$GH_LABELDIR/1" && pass "label stays riper-retry-3 after cap" || fail "cap mutated label"
 
 probe "$GH_REPO" "$WORK/ghbin" --role reviewer issue retry 1 reset
+[[ "$RC" -ne 0 && "$ERR" == *"--confirm-reset 1"* && ! -s "$LOG" ]] || fail "bare reset should refuse before CLI and explain confirmation"
+probe "$GH_REPO" "$WORK/ghbin" --role reviewer issue retry 1 reset --confirm-reset 1
+[[ "$RC" == 0 ]] || fail "confirmed reset failed: $ERR"
 probe "$GH_REPO" "$WORK/ghbin" --role reviewer issue retry 1 get
 [[ "$OUT" == "0" ]] && pass "after reset, get -> 0" || fail "after reset get='$OUT'"
 grep -Fxq 'p0' "$GH_LABELDIR/1" && pass "reset preserves p0 (cross-family)" || fail "reset dropped p0"
 
-echo "=== (c-2b) issue retry routing on glab + tea (lowercase labels: parse) ==="
+echo "=== (c-2b) issue retry structured labels on glab + tea and legacy header fallback ==="
 echo "p0,riper-retry-2" > "$GLAB_LABELDIR/1"
 probe "$GLAB_REPO" "$WORK/glabbin" --role reviewer issue retry 1 get
-[[ "$OUT" == "2" ]] && pass "glab retry get parses lowercase labels: -> 2" || fail "glab get='$OUT' (want 2)"
+[[ "$RC" == 0 && "$OUT" == "2" ]] && pass "glab retry get reads structured labels -> 2" || fail "glab get='$OUT' (want 2)"
 echo "p1,riper-retry-1" > "$TEA_LABELDIR/1"
 probe "$TEA_REPO" "$WORK/teabin" --role reviewer issue retry 1 get
-[[ "$OUT" == "1" ]] && pass "tea retry get parses lowercase labels: -> 1" || fail "tea get='$OUT' (want 1)"
+[[ "$RC" == 0 && "$OUT" == "1" ]] && pass "tea retry get reads structured labels -> 1" || fail "tea get='$OUT' (want 1)"
+
+LEGACY_DETAIL=yes probe "$GLAB_REPO" "$WORK/glabbin" --role reviewer issue retry 1 get
+[[ "$RC" != 0 && -z "$OUT" ]] || fail "ambiguous legacy header accepted"
+echo "riper-retry-2" > "$GLAB_LABELDIR/1"
+LEGACY_DETAIL=yes probe "$GLAB_REPO" "$WORK/glabbin" --role reviewer issue retry 1 get
+[[ "$RC" == 0 && "$OUT" == 2 ]] && pass "single legacy header read without body label" || fail "legacy header: $ERR $OUT"
 
 echo "=== (c-2c) issue retry permission: incr reviewer-only ==="
 probe "$GH_REPO" "$WORK/ghbin" --role planner issue retry 1 incr

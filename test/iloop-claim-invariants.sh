@@ -42,11 +42,14 @@ if [[ "${1:-} ${2:-}" == "label edit" ]]; then
   grep -Fxq -- "${name}" "${REPO_LABELS:-/dev/null}" 2>/dev/null && exit 0 || exit 1
 fi
 if [[ "${1:-} ${2:-}" == "issue list" ]]; then
+  awk 'END{print NR}' "${GH_ISSUES:-/dev/null}"
   while IFS="$(printf '\t')" read -r n s t; do
     [[ -z "${n:-}" ]] && continue
     labs=""; [[ -f "${GH_LABELDIR:-/dev/null}/$n" ]] && labs="$(paste -sd, "${GH_LABELDIR:-/dev/null}/$n" 2>/dev/null)"
-    printf '%s\t%s\t%s\t%s\n' "$n" "$s" "$t" "$labs"
-  done < "${GH_ISSUES:-/dev/null}"; exit 0
+    printf '%s\t%s\t%s\t-%s\n' "$n" "$s" "$t" "${labs:+,$labs}"
+  done < "${GH_ISSUES:-/dev/null}"
+  echo __ILOOP_LIST_OK__
+  exit 0
 fi
 if [[ "${1:-} ${2:-}" == "issue view" ]]; then
   num="${3:-}"; [[ -f "${GH_LABELDIR:-/dev/null}/$num" ]] && cat "${GH_LABELDIR:-/dev/null}/$num"; exit 0
@@ -138,6 +141,7 @@ grep -q 'riper-claimed' <<<"$row" && fail "riper-claimed leaked into list row: $
 printf '%s\n' riper-claimed > "$GH_LABELDIR/99"
 run issue list --state open
 row="$(grep '^#99' <<<"$OUT" || true)"
+[[ "$RC" == 0 && "$row" == *OPEN* ]] || fail "missing issue or open fallback: $OUT"
 grep -q 'riper-claimed' <<<"$row" && fail "status column shows riper-claimed when it is the only riper-* label: $row" || pass "status column falls back (no riper-claimed) when claim is sole riper-* label"
 
 echo "=== (7) issue label add riper-claimed is blocked (must use claim) ==="

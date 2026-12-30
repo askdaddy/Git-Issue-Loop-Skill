@@ -39,8 +39,8 @@
 #     优先级只能用平台 label 能力表达，禁止写进 Issue 标题。
 #   - 状态 riper-research / riper-innovation / riper-plan / riper-execute /
 #     riper-review / riper-verified / riper-blocked（描述 RIPER 各阶段，同时只能一个）
-#   - 重试计数 riper-retry-1 / -2 / -3（QA 审查 FAIL 退回计划的轮次，达 3 即上限须转
-#     riper-blocked）；incr 仅 reviewer 可用，get/reset 不限角色。
+#   - 重试计数 riper-retry-1 / -2 / -3。2→3 本轮退 Plan，新一轮从 3 开始
+#     仍 FAIL 才转 riper-blocked。仅 reviewer 可增，重置须针对本票明确授权。
 #   - 认领 riper-claimed（第四类，受管但**不排他**）：多会话并行时标记某 Issue 已被
 #     某会话认领，自动挑选跳过之。由 issue claim <N> claim|release|get 操作，计入内置标签。
 #   - 自由标签（第五类，**不排他**）由 Agent 自定义，便于上下文召回（如 module/xxx、
@@ -53,7 +53,7 @@
 #       planner   riper-research / riper-innovation / riper-plan
 #       developer riper-execute / riper-review / riper-blocked
 #       reviewer  riper-plan（FAIL 退回） / riper-verified / riper-blocked
-#   - retry incr 仅 reviewer 可用（get / reset 不限角色）；
+#   - retry 写入须显式角色，incr 仅 reviewer 可用，reset 须确认本票。
 #   - claim claim/release/get 不限角色（跨会话协调信号，非状态裁决）；对已认领 Issue
 #     执行 claim 会被拒绝（不抢占），硬校验在 cmd_issue_claim 内；
 #   - label add/remove 不限角色，但禁止操作上述三个互斥标签族与认领族（优先级 / 状态 /
@@ -104,7 +104,9 @@ Commands:
   git-ops.sh issue reopen <num>                    重新打开 Issue
   git-ops.sh issue priority <num> <p0|p1|p2|p3|none>    设置优先级；none 仅显式 PM 清空并回读
   git-ops.sh issue status <num> <riper-*|none>          切换状态；none 仅显式角色清其有权状态
-  git-ops.sh issue retry <num> <incr|get|reset>    重试计数持久化（排他 riper-retry-K；incr 仅 QA 可用）
+  git-ops.sh issue retry <N> get                     完整空族为 0，唯一合法值为 1–3，异常非零
+  git-ops.sh --role reviewer issue retry <N> incr [--expect K]  QA 按原报告绑定起点 K
+  git-ops.sh --role <角色> issue retry <N> reset --confirm-reset <N>  仅获用户明确授权后清零
   git-ops.sh issue claim <num> <claim|release|get> 认领互斥，已认领拒绝抢占。保存 claim_ref，释放时经 ILOOP_CLAIM_REF 传回
   git-ops.sh issue label <num> add <label>         添加自由标签（上下文召回用）
   git-ops.sh issue label <num> remove <label>      移除自由标签
@@ -435,7 +437,7 @@ label_meta() {
     riper-blocked)    echo "B60205 RIPER 异常终态：重试超限或遭遇阻塞，需人工介入" ;;
     riper-retry-1)    echo "FBCA04 RIPER 重试计数：审查 FAIL 退回 1 次（仅 QA 可递增）" ;;
     riper-retry-2)    echo "D93F0B RIPER 重试计数：审查 FAIL 退回 2 次（仅 QA 可递增）" ;;
-    riper-retry-3)    echo "B60205 RIPER 重试计数：审查 FAIL 退回 3 次，已达上限须转 riper-blocked" ;;
+    riper-retry-3)    echo "B60205 RIPER 重试计数：新一轮从 3 开始仍 FAIL 才转 riper-blocked" ;;
     riper-claimed)    echo "000000 RIPER 认领：该 Issue 已被某会话认领，自动挑选跳过（非排他，经 issue claim 操作）" ;;
     *) return 1 ;;
   esac
@@ -536,6 +538,23 @@ path_writable() {
 check_permission() {
   local action="$1" value="${2:-}"
 
+  # Label aliases must not bypass the retry write gates, even without a role.
+  case "$action" in
+    label-add|label-remove)
+      if is_retry_label "$(printf '%s' "$value" | LC_ALL=C tr '[:upper:]' '[:lower:]')"; then
+        log_error "重试计数标签只允许经 issue retry 操作。"
+        exit 1
+      fi
+      ;;
+    retry-incr|retry-reset)
+      if [[ -z "$ROLE" ]]; then
+        _iloop_evt_mark denied ROLE-001 permission-denied none
+        log_error "写重试计数须明确指定角色。"
+        exit 1
+      fi
+      ;;
+  esac
+
   # 未指定角色：警告后放行（人工直接调用场景）
   if [[ -z "${ROLE}" ]]; then
     log_info "未指定 --role，跳过权限硬校验（Agent 调用时建议携带 --role）。"
@@ -594,10 +613,6 @@ check_permission() {
         log_error "标签 '${value}' 属于互斥标签族，请改用 'issue priority' / 'issue status' 子命令；显式 none 可按角色权限清空该族。"
         exit 1
       fi
-      if is_retry_label "${value}"; then
-        log_error "标签 '${value}' 属于重试计数族（排他），请改用 'issue retry <num> incr|get|reset' 子命令。"
-        exit 1
-      fi
       if is_claim_label "${value}"; then
         log_error "标签 '${value}' 属认领族，请改用 'issue claim <num> claim|release|get' 子命令（标签和审计分步写入，结果分别核对）。"
         exit 1
@@ -612,8 +627,8 @@ check_permission() {
         exit 1
       fi
       ;;
-    retry-read)
-      # 只读：三角色均放行（get / reset 不限角色）
+    retry-read|retry-reset)
+      # 重置还须在命令入口逐票确认。
       ;;
     claim-read|claim-write)
       # 认领是跨会话协调信号、非 Issue 状态裁决，三角色（及无角色）均放行；
@@ -640,44 +655,78 @@ check_permission() {
 # 子命令实现
 # ---------------------------------------------------------------------------
 
-# Keep glab's human table (including parentheses and relative dates) out of
-# the label parser. A nonempty fourth field marks even a known empty array.
-glab_issue_rows() {
-  local state="$1" flag="" out
-  case "$state" in closed) flag=--closed ;; all) flag=--all ;; esac
-  # Validate the whole batch before exposing any rows. Reduce labels while
-  # they are still individual JSON values: "area, p0" must not produce p0.
-  if out="$(glab issue list $flag --output json --jq '
+# A complete projection is count + rows + trailer. Use CLI-native --jq while
+# each label is still one JSON value. "-" marks a known array, "?" a row
+# with no reliable labels. Never drop a malformed retry suffix as unrelated.
+raw_issue_list() {
+  local state="$1" plat out query flag="" field=number
+  plat="$(detect_platform)" || return 1
+  require_cli "$plat"
+  case "$plat" in
+    tea)
+      if out="$(tea_cmd issues --state "$state" --output json --fields index,title,state,labels 2>&1)"; then
+        tea_project list <<< "$out" || { log_error "tea Issue 列表不完整或格式异常。"; return 1; }
+        return
+      fi
+      if [[ ! "$out" =~ ^(Incorrect\ Usage:\ )?flag\ provided\ but\ not\ defined:\ --?(output|fields)($|[[:space:]]) ]]; then
+        log_error "tea Issue 列表请求失败。"
+        return 1
+      fi
+      legacy_issue_rows "$state" tea_cmd issues --state "$state"
+      return
+      ;;
+    glab)
+      field=iid
+      case "$state" in closed) flag=--closed ;; all) flag=--all ;; esac
+      set -- glab issue list $flag --output json
+      ;;
+    gh) set -- gh issue list --state "$state" --limit 200 --json number,title,labels,state ;;
+    *) return 1 ;;
+  esac
+  query='
+    def names:
+      if type != "array" then "?" else
+        map(if type=="object" then .name else . end) |
+        if any(.[]; type!="string" or .=="" or test("[\u0000\r\n]")) then "?" else
+          (["-"] + map(ascii_downcase |
+            if startswith("riper-retry-") then gsub(","; "%2c")
+            else select(test("^(p[0-3]|riper-[a-z]+)$")) end)) | join(",")
+        end
+      end;
     if type != "array" then error("expected issues") else
-      "__ILOOP_LIST_OK__", (.[] |
-        if (.iid | type) != "number" or (.title | type) != "string" or .title == ""
-           or (.state != "opened" and .state != "closed" and .state != "open")
-           or (.labels | type) != "array" then error("invalid issue") else
-          [.iid, (if .state == "opened" then "open" else .state end), .title,
-           (["-"] + (.labels | map(
-             if type == "object" then .name else . end |
-             if type != "string" then error("invalid label") else ascii_downcase end |
-             select(test("^(p[0-3]|riper-([a-z]+|retry-[1-3]))$"))
-           )) | join(","))] | @tsv
-        end)
-    end' 2>&1)"; then
-    if [[ "${out%%$'\n'*}" != "__ILOOP_LIST_OK__" ]] ||
-       ! printf '%s\n' "$out" | awk -F '\t' 'NR>1 && (NF!=4 || $1 !~ /^[1-9][0-9]*$/ ||
-           $2 !~ /^(open|closed)$/ || $3=="" || $4=="") {exit 1}'; then
-      log_error "glab Issue 列表格式异常，停止读取。"
-      return 1
+      length, (.[] |
+        if (.'"$field"' | type) != "number" or (.title | type) != "string" then error("invalid issue") else
+          [.'"$field"', (if .state == "opened" then "open" else .state end), .title, (.labels | names)] | @tsv
+        end), "__ILOOP_LIST_OK__"
+    end'
+  if ! out="$("$@" --jq "$query" 2>&1)"; then
+    if [[ "$plat" == glab && "$out" =~ ^(Error:[[:space:]]+)?[Uu]nknown\ flag:\ --(output|jq)($|[[:space:]]) ]]; then
+      legacy_issue_rows "$state" glab issue list $flag
+      return
     fi
-    printf '%s\n' "$out" | sed '1d'
-    return
-  fi
-  if ! printf '%s\n' "$out" | grep -Ei 'unknown flag: --(output|jq)([[:space:]]|$)' >/dev/null; then
-    log_error "glab Issue 列表请求或结构化读取失败，请检查授权、网络和返回字段。"
+    log_error "$plat Issue 列表请求或结构化读取失败。"
     return 1
   fi
+  if ! awk -F '\t' '
+    NR==1 {if ($0 !~ /^[0-9]+$/) exit 1; n=$0; next}
+    NR<=n+1 {
+      if (NF!=4 || $1 !~ /^[1-9][0-9]*$/ || seen[$1]++ ||
+          tolower($2) !~ /^(open|closed)$/ || $3=="" || $4 !~ /^([?]|-(,.+)?)$/) exit 1
+      print
+    }
+    END {if (NR!=n+2 || $0!="__ILOOP_LIST_OK__") exit 1}
+  ' <<< "$out"; then
+    log_error "$plat Issue 列表不完整或格式异常。"
+    return 1
+  fi
+}
 
-  log_info "glab 缺少结构化列表能力，标签筛选不可用，请用 issue get <N> --strict 补查。" >&2
-  # Legacy output can be either '#N  title' or a table. Drop extra columns.
-  glab issue list $flag | awk -v state="$state" '
+# Only an explicit lack of structured flags permits a no-label fallback.
+legacy_issue_rows() {
+  local state="$1"
+  shift
+  log_info "旧 CLI 缺少结构化列表能力，标签筛选不可用，请用 issue get <N> --strict 补查。" >&2
+  "$@" | awk -v state="$state" '
     /^Showing / || /^ID[[:space:]]+Title/ || /^No (open |closed )?issues/ || !NF {next}
     /^#[1-9][0-9]*[[:space:]]/ {
       id=substr($1,2); sub(/^#[0-9]+[[:space:]]+/,""); sub(/\t.*/,"")
@@ -687,41 +736,6 @@ glab_issue_rows() {
     }
     {exit 1}
   '
-}
-
-# 列出 Issue：输出机读中间格式，每行「编号<TAB>状态<TAB>标题<TAB>标签(逗号分隔)」
-# 用法：raw_issue_list <open|closed|all>
-raw_issue_list() {
-  local state="$1"
-  local __plat
-  __plat="$(detect_platform)" || exit 1
-  case "${__plat}" in
-    gh)
-      require_cli gh
-      # gh 内置 --jq，无需外部 jq（C7）；@tsv 保证四列以 TAB 分隔
-      gh issue list --state "${state}" --limit 200 \
-        --json number,title,labels,state \
-        --jq '.[] | [.number, .state, .title, ([.labels[].name] | join(","))] | @tsv'
-      ;;
-    glab)
-      require_cli glab
-      glab_issue_rows "$state"
-      ;;
-    tea)
-      require_cli tea
-      # tea 0.16+ 的默认/表格输出是框线表格（`│ 1 │ ... │`），旧正则要求 `#1 `
-      # 前缀，结果恒零匹配、列表误报为空（Issue #87）。改用机读 TSV：
-      #   index\ttitle\tstate\tlabels
-      # 空 labels 保留为空列，与 gh 的第四列语义一致（--status/--priority 仍不可筛选）。
-      tea_cmd issues --state "${state}" --output tsv \
-        --fields index,title,state,labels 2>/dev/null \
-        | sed -e '1d' \
-        | while IFS="$(printf '\t')" read -r n t st tags; do
-            [[ -z "${n}" ]] && continue
-            printf '%s\t%s\t%s\t%s\n' "${n}" "${st}" "${t}" "${tags}"
-          done
-      ;;
-  esac
 }
 
 # 列出 Issue：在 raw_issue_list 的四列 TAB 中间格式上做筛选 + 优先级排序 + 对齐输出。
@@ -760,59 +774,46 @@ cmd_issue_list() {
     return 0
   fi
 
-  # 旧 CLI 降级时第四列为空，已确认的 glab 空数组仍可用于筛选。
-  local labels_avail=0 _n _s _t _l
-  while IFS="$(printf '\t')" read -r _n _s _t _l; do
-    [[ -n "${_l}" ]] && { labels_avail=1; break; }
-  done <<EOF_RAW
-${raw}
-EOF_RAW
-  if [[ "${labels_avail}" -eq 0 ]]; then
-    log_debug "本平台列表输出不含标签列（C2 降级）：优先级/状态显示为 (无)，标签类筛选不可用。" >&2
-    if [[ -n "${want_status}" || -n "${want_prio}" ]]; then
-      log_error "本平台（glab/tea）列表不含标签列，--status / --priority 筛选不可用，已忽略该筛选。"
-    fi
+  # Only explicit legacy output omits the fourth column. A missing label
+  # field on a structured issue is "?" and cannot inherit any other row's data.
+  if [[ "${raw%%$'\n'*}" == *$'\t' && ( -n "$want_status" || -n "$want_prio" ) ]]; then
+    log_error "本平台（glab/tea）列表不含标签列，--status / --priority 筛选不可用，已忽略该筛选。"
     want_status=""; want_prio=""
   fi
 
   # 过滤 + 计算排序键 → 输出「key<TAB>num<TAB>prio<TAB>status<TAB>title」→ 排序 → 对齐表格
   {
-    local num st title labels tok prio disp key retry_k claimed row
-    while IFS="$(printf '\t')" read -r num st title labels; do
-      [[ -z "${num}" ]] && continue
-      prio=""; disp=""; retry_k=0; claimed=unclaimed
-      for tok in $(printf '%s' "${labels}" | tr ',' ' '); do
-        # 大小写不敏感：与 raw_label_ensure / 族清理的判定口径一致，
-        # 否则 RIPER-RETRY-2 这类变体会被静默当成「无重试」。
-        local tok_lc
-        tok_lc="$(printf '%s' "${tok}" | tr '[:upper:]' '[:lower:]')"
-        case "${tok_lc}" in
-          p0|p1|p2|p3)   [[ -z "${prio}" ]] && prio="${tok_lc}" ;;
-          # 两族仍不进状态列（否则污染 RIPER 状态），但在请求时收集为独立列。
-          riper-retry-*)  retry_k="${tok_lc#riper-retry-}" ;;
-          riper-claimed)  claimed=claimed ;;
-          riper-*)       if [[ -z "${disp}" ]] && is_status_label "$tok_lc"; then disp="$tok_lc"; fi ;;
-        esac
-      done
-      if [[ -n "${want_status}" ]]; then
-        case ",${labels}," in *",${want_status},"*) ;; *) continue ;; esac
+    local num st title labels tok prio disp key retry_k claimed
+    local -a names
+    while IFS=$'\t' read -r num st title labels; do
+      [[ -z "$num" ]] && continue
+      if [[ -n "$want_status" ]]; then
+        case ",$labels," in *",$want_status,"*) ;; *) continue ;; esac
       fi
-      if [[ -n "${want_prio}" ]]; then
-        case ",${labels}," in *",${want_prio},"*) ;; *) continue ;; esac
+      if [[ -n "$want_prio" ]]; then
+        case ",$labels," in *",$want_prio,"*) ;; *) continue ;; esac
       fi
-      [[ -z "${prio}" ]] && prio="(无)"
-      [[ -z "${disp}" ]] && disp="${st}"
-      case "${prio}" in p0) key=0 ;; p1) key=1 ;; p2) key=2 ;; p3) key=3 ;; *) key=4 ;; esac
-      # 内部固定输出七列（末两列恒为 retry / claim），输出端按请求取舍。
-      # 固定位置可避免空列在 IFS 折叠下错位。
-      # 标签列不可用（glab/tea 降级）时两列留空，绝不伪造 0 / unclaimed。
-      row="$(printf '%s\t%s\t%s\t%s\t%s' "${key}" "${num}" "${prio}" "${disp}" "${title}")"
-      if [[ "${labels_avail}" -eq 1 ]]; then
-        row="${row}$(printf '\t')${retry_k}$(printf '\t')${claimed}"
-      else
-        row="${row}$(printf '\t')$(printf '\t')"
-      fi
-      printf '%s\n' "${row}"
+      prio=""; disp=""
+      case "$labels" in
+        "") retry_k=""; claimed="" ;;
+        "?") retry_k=unknown; claimed=unknown ;;
+        *)
+          IFS=, read -r -a names <<< "$labels"
+          retry_classify "${names[@]}"
+          retry_k="$RETRY_STATE"; claimed=unclaimed
+          for tok in "${names[@]}"; do
+            case "$tok" in
+              p0|p1|p2|p3) [[ -z "$prio" ]] && prio="$tok" ;;
+              riper-claimed) claimed=claimed ;;
+              riper-*) if [[ -z "$disp" ]] && is_status_label "$tok"; then disp="$tok"; fi ;;
+            esac
+          done
+          ;;
+      esac
+      [[ -z "$prio" ]] && prio="(无)"
+      [[ -z "$disp" ]] && disp="$st"
+      case "$prio" in p0) key=0 ;; p1) key=1 ;; p2) key=2 ;; p3) key=3 ;; *) key=4 ;; esac
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$num" "$prio" "$disp" "$title" "$retry_k" "$claimed"
     done <<EOF_ROWS
 ${raw}
 EOF_ROWS
@@ -1193,7 +1194,9 @@ raw_label_add() {
   local __plat
   __plat="$(detect_platform)" || exit 1
   # ensure 失败不立即中止：由下方 add 的结果最终判定（见 raw_label_ensure 注释）。
-  raw_label_ensure "${label}" || ensure_rc=$?
+  # Retry writes target only preinstalled labels. Avoid a repository lookup
+  # between the empty-set check and the add.
+  if ! is_retry_label "$label"; then raw_label_ensure "$label" || ensure_rc=$?; fi
   case "${__plat}" in
     gh)
       require_cli gh
@@ -1218,6 +1221,8 @@ raw_label_add() {
       ;;
   esac
   if [[ "${add_rc}" -ne 0 ]]; then
+    # Retry diagnoses the request together with the subsequent snapshot.
+    if is_retry_label "$label"; then return "$add_rc"; fi
     if [[ "${ensure_rc}" -ne 0 ]]; then
       log_error "添加标签 '${label}' 失败（add 退出码 ${add_rc}），且创建前置未成功：${ILOOP_LABEL_ENSURE_ERR:-原因未知}"
     else
@@ -1340,6 +1345,24 @@ tea_project() {
       for (i in fields) delete fields[i]
       id=body=""
     }
+    # List projection uses only top-level row fields, never nested author
+    # names. Delimiters are escaped only after matching the complete name.
+    function list_name(v) {
+      if (v=="" || v ~ /\\/) {badlabels=1; return}
+      v=tolower(v)
+      if (v ~ /^(p[0-3]|riper-[a-z]+)$/ || v ~ /^riper-retry-/) {
+        gsub(/,/, "%2c", v)
+        tags=tags "," v
+      }
+    }
+    function emit_row(    i) {
+      if (number !~ /^[1-9][0-9]*$/ || rows[number]++ ||
+          state !~ /^(open|closed)$/ || title=="") exit 1
+      printf "%s\t%s\t%s\t%s\n", number, state, title, (badlabels || !("labels" in fields) ? "?" : "-" tags)
+      for (i in fields) delete fields[i]
+      title=state=number=tags=""
+      badlabels=0
+    }
     function take(c) {
       sub(/^[ \t\r\n]+/, "", rest)
       if (substr(rest,1,1) != c) return 0
@@ -1353,6 +1376,16 @@ tea_project() {
     }
     function value(kind, depth,    obj, end, key, child, seen, name) {
       if (depth > 64) exit 1
+      if (projection=="list") {
+        sub(/^[ \t\r\n]+/, "", rest)
+        if (kind=="list" && rest !~ /^\[/ || kind=="row" && rest !~ /^[{]/ ||
+            (kind=="title" || kind=="state") && rest !~ /^"/) exit 1
+        if (kind=="labels" && rest !~ /^\[/ || kind=="label" && rest !~ /^[{"]/ ||
+            kind=="name" && rest !~ /^"/) {
+          badlabels=1
+          kind=""
+        }
+      }
       obj=take("{")
       if (obj || take("[")) {
         if (kind=="notes" && obj || (kind=="note" || kind=="meta") && !obj) exit 1
@@ -1368,17 +1401,21 @@ tea_project() {
               if (kind=="issue" && key=="labels") child="labels"
               if (kind=="label" && key=="name") child="name"
               if (child!="" && ++seen>1) exit 1
-              if (kind=="meta" && (key=="index" || key=="comments") ||
+              if (kind=="row" && key ~ /^(index|title|state|labels)$/ ||
+                  kind=="meta" && (key=="index" || key=="comments") ||
                   kind=="note" && (key=="id" || key=="body")) {
                 if (fields[key]++) exit 1
                 child=key
               }
             } else if (kind=="labels") child="label"
               else if (kind=="notes") child="note"
+              else if (kind=="list") child="row"
             value(child, depth+1)
           } while (take(","))
           if (!take(end)) exit 1
         }
+        if (kind=="row") emit_row()
+        if (kind=="label" && projection=="list" && !seen) {badlabels=1; return}
         if (kind=="note") emit_note()
         if (kind=="meta") {
           if (number!=issue || !("comments" in fields)) exit 1
@@ -1389,8 +1426,11 @@ tea_project() {
         if (kind=="issue" || kind=="labels") exit 1
         if (kind=="meta" || kind=="notes" || kind=="note") exit 1
         name=str()
+        if (kind=="title") title=name
+        if (kind=="state") state=name
         if (kind=="body" || kind=="comments" || kind=="index" || kind=="id") scalar(kind,name)
         if (kind=="label" || kind=="name") {
+          if (projection=="list") {list_name(name); return}
           # Managed names are plain ASCII. Never guess an escaped spelling.
           if (name=="" || name ~ /\\/) exit 1
           print name
@@ -1408,7 +1448,7 @@ tea_project() {
   '
 }
 
-# 普通设置专用的完整快照。gh/glab 的结束标记在所有标签验证通过后才出现。
+# 完整快照。gh/glab 的结束标记在所有标签验证通过后才出现。
 # 旧版只有明确不支持结构化选项时才读文本头部，避免把正文或网络错误当作空集。
 read_set_labels() {
   local num="$1" plat out query
@@ -1444,11 +1484,13 @@ read_set_labels() {
       ;;
     *) return 1 ;;
   esac
-  awk '
-    /^--$/ {exit}
+  # A legacy human header cannot prove the boundaries of comma-joined names.
+  awk -v strict="${2:-}" '
+    /^--$/ {header_end=1; exit}
     /^[Ll]abels:[ \t]*/ {
       fields++; sub(/^[Ll]abels:[ \t]*/, "")
       if ($0=="") next
+      if (strict=="retry" && index($0, ",")) exit 1
       count=split($0, labels, ",")
       for (i=1;i<=count;i++) {
         gsub(/^[ \t]+|[ \t]+$/, "", labels[i])
@@ -1456,25 +1498,61 @@ read_set_labels() {
         print labels[i]
       }
     }
-    END {if (fields!=1) exit 1}
+    END {if (fields!=1 || strict=="retry" && !header_end) exit 1}
   ' <<< "$out"
+}
+
+# Consume complete names, preserving multiplicity and the original spelling
+# for a checked removal. No numeric fallback for malformed or mixed inputs.
+retry_classify() {
+  local name k
+  RETRY_STATE=0
+  RETRY_LABEL=""
+  for name in "$@"; do
+    case "$name" in
+      [Rr][Ii][Pp][Ee][Rr]-[Rr][Ee][Tt][Rr][Yy]-*) k="${name#*-*-}" ;;
+      *) continue ;;
+    esac
+    if [[ "$k" != [123] ]]; then
+      RETRY_STATE=invalid
+      break
+    fi
+    if [[ -z "$RETRY_LABEL" ]]; then
+      RETRY_LABEL="$name"
+      RETRY_STATE="$k"
+    elif [[ "$k" != "${RETRY_LABEL##*-}" ]]; then
+      RETRY_STATE=conflict
+    elif [[ "$RETRY_STATE" != conflict ]]; then
+      RETRY_STATE=duplicate
+    fi
+  done
+  case "$RETRY_STATE" in [123]) ;; *) RETRY_LABEL="" ;; esac
+}
+
+retry_snapshot() {
+  local labels name
+  RETRY_STATE=unknown
+  RETRY_LABEL=""
+  labels="$(read_set_labels "$1" retry)" || return 1
+  set --
+  while IFS= read -r name; do
+    [[ -z "$name" ]] || set -- "$@" "$name"
+  done <<< "$labels"
+  retry_classify "$@"
+  [[ "$RETRY_STATE" == [0-3] ]]
 }
 
 # 只取本族完整名称，保留实际拼写。读取或解析中途失败时不暴露部分结果。
 read_issue_family() {
   local labels
-  if [[ "$2" == "$RETRY_LABELS" ]]; then
-    labels="$(raw_issue_labels "$1")" || return 1
-  else
-    labels="$(read_set_labels "$1")" || return 1
-  fi
+  labels="$(read_set_labels "$1")" || return 1
   LC_ALL=C awk -v family="$2" '
     BEGIN {n=split(family, names, " "); for (i=1;i<=n;i++) member[names[i]]=1}
     tolower($0) in member {print}
   ' <<< "$labels"
 }
 
-# #14 先按规范名移除，不依赖文本读取。retry 保持原有尽力清理策略。
+# #14 先按规范名移除，不依赖文本读取。仅用于阶段和优先级。
 raw_label_remove_family_ci() {
   local num="$1" keep="$2" family="$3"
   local f actual current remaining variants="" result=failed evidence=""
@@ -1493,13 +1571,6 @@ raw_label_remove_family_ci() {
     raw_label_remove "$num" "$actual" || true
     variants+="$actual"$'\n'
   done <<< "$current"
-  if [[ "$family" == "$RETRY_LABELS" ]]; then
-    # The existing read is before variant cleanup. A nonempty result is
-    # therefore not necessarily the final set.
-    if [[ -z "$current" ]]; then _ILOOP_RETRY_EMPTY=1; fi
-    return 0
-  fi
-
   remaining="$current"
   if [[ -n "$variants" ]] && ! remaining="$(read_issue_family "$num" "$family")"; then
     log_error "补删变体后回读失败，不能保证同族标签排他；删除结果未知，已停止添加，请严格回读。"
@@ -1779,80 +1850,136 @@ cmd_issue_status() {
 }
 
 # ---------------------------------------------------------------------------
-# 重试计数持久化：把 QA 审查 FAIL 的轮次落到排他的 riper-retry-K 标签上。
-# 用法：cmd_issue_retry <num> <incr|get|reset>
-#   get   —— 读当前 K（命中 riper-retry-K 输出 K，无则输出 0）；不限角色（retry-read）。
-#   incr  —— 仅 QA：K≥3 则报错转 riper-blocked；否则排他清理后写入 riper-retry-$((K+1))。
-#   reset —— 排他清理全部 retry 标签（新一轮闭环清零）；不限角色。
-# 跨族安全：仅触碰 RETRY_LABELS，绝不影响 p0~p3 与 riper-* 状态标签。
-# ---------------------------------------------------------------------------
-cmd_issue_retry() {
-  local num="$1" action="$2" _ILOOP_RETRY_EMPTY=0
-  case "${action}" in
-    incr) check_permission retry-incr; require_issue_target "${num}" || return 1 ;;
-    reset) check_permission retry-read; require_issue_target "${num}" || return 1 ;;
-  esac
-
-  # 读当前重试计数 K：扫描该 Issue 标签，命中 riper-retry-<K>（大小写不敏感）取 K，否则 0
-  local cur=0 lab lab_lc current
-  if ! current="$(raw_issue_labels "${num}")"; then
-    log_error "无法读取 Issue #${num} 的实际标签，不能确定当前重试计数。"
-    return 1
+# Only retry_classify values can reach the event fields. A complete read can
+# confirm an observed value even if the request failed. Never replay a write.
+retry_verify_write() {
+  local num="$1" step="$2" rc="$3" cleaned="$4" old="$5"
+  local checkpoint=write-mismatch result=failed effects=unknown
+  retry_snapshot "$num" || true
+  _ILOOP_EVT_OBSERVED="$RETRY_STATE"
+  if [[ "$RETRY_STATE" == unknown ]]; then
+    _ILOOP_EVT_VERIFICATION=unknown
+    checkpoint=readback-failed
+  elif [[ "$RETRY_STATE" == "$_ILOOP_EVT_TARGET" ]]; then
+    _ILOOP_EVT_VERIFICATION=confirmed
+  else
+    _ILOOP_EVT_VERIFICATION=mismatch
   fi
-  while IFS= read -r lab; do
-    [[ -z "${lab}" ]] && continue
-    lab_lc="$(printf '%s' "${lab}" | tr '[:upper:]' '[:lower:]')"
-    case "${lab_lc}" in
-      riper-retry-[1-9]) cur="${lab_lc#riper-retry-}" ;;
-    esac
-  done <<< "${current}"
 
-  case "${action}" in
-    get)
-      check_permission retry-read
-      _ILOOP_EVT_OBSERVED="$cur"
-      _ILOOP_EVT_VERIFICATION=confirmed
-      _iloop_evt_mark success unknown read none
-      printf '%s\n' "${cur}"
-      ;;
-    reset)
-      raw_label_remove_family_ci "${num}" "" "$RETRY_LABELS" || return 1
-      _ILOOP_EVT_TARGET=0
-      if [[ "$_ILOOP_RETRY_EMPTY" == 1 ]]; then
-        _ILOOP_EVT_OBSERVED=0
-        _ILOOP_EVT_VERIFICATION=confirmed
-        _iloop_evt_mark success unknown cleared unknown
-        if [[ "$cur" != 0 ]]; then _iloop_evt_mark "" "" "" remote-write; fi
-      else
-        _iloop_evt_mark success unknown returned unknown
+  if [[ "$step" == remove ]]; then
+    # A verified gap is required before adding. New or retained members
+    # belong to the caller to investigate, never to a cleanup loop.
+    if [[ "$RETRY_STATE" == 0 ]]; then
+      if [[ "$rc" == 0 ]]; then return 0; fi
+      result=partial
+      effects=label-cleanup-only
+    elif [[ "$RETRY_STATE" != unknown ]]; then
+      checkpoint=cleanup-mismatch
+      if [[ "$RETRY_STATE" == [123] && "$RETRY_STATE" != "$old" ]]; then
+        result=partial
+        effects=label-cleanup-only
       fi
-      log_info "重试计数已清零（移除全部 riper-retry-* 标签）。"
+    fi
+  else
+    if [[ "$rc" == 0 && "$_ILOOP_EVT_VERIFICATION" == confirmed ]]; then return 0; fi
+    if [[ "$cleaned" == 1 ]]; then
+      result=partial
+      if [[ "$RETRY_STATE" == 0 ]]; then effects=label-cleanup-only; fi
+    elif [[ "$_ILOOP_EVT_VERIFICATION" == confirmed ]]; then
+      result=partial
+    fi
+  fi
+
+  if [[ "$rc" != 0 ]]; then
+    checkpoint="$step-failed"
+  else
+    rc=1
+  fi
+  _iloop_evt_mark "$result" unknown "$checkpoint" "$effects"
+  log_error "Issue #$num 重试操作停止 ($checkpoint, rc=$rc)，目标 ${_ILOOP_EVT_TARGET}，实读 ${RETRY_STATE}，核验 ${_ILOOP_EVT_VERIFICATION}。请核对原报告与标签，勿重放。"
+  return "$rc"
+}
+
+cmd_issue_retry() {
+  local num="$1" action="$2" expected="" cur original rc=0 cleaned=0 target=0
+  local RETRY_STATE RETRY_LABEL
+  [[ "$num" =~ ^[1-9][0-9]*$ ]] || { log_error "Issue 编号必须为正整数。"; return 1; }
+  case "$action" in
+    get)
+      [[ $# == 2 ]] || usage
+      [[ -z "$ROLE" ]] || check_permission retry-read
       ;;
     incr)
-      if [[ "${cur}" -ge 3 ]]; then
-        _ILOOP_EVT_OBSERVED="$cur"
-        _iloop_evt_mark denied unknown retry-limit none
-        log_error "已达重试上限 3 次（当前 riper-retry-${cur}），应转 riper-blocked 等待人工介入，不再自增。"
-        exit 1
+      check_permission retry-incr
+      if [[ $# != 2 ]]; then
+        [[ $# == 4 && "$3" == --expect && "$4" == [0-3] ]] || usage
+        expected="$4"
       fi
-      local next=$((cur + 1)) add_rc=0
-      _ILOOP_EVT_TARGET="$next"
-      # 排他：先移除同族其他 retry 标签（大小写不敏感），再写入 next
-      raw_label_remove_family_ci "${num}" "riper-retry-${next}" "$RETRY_LABELS" || return 1
-      raw_label_add "${num}" "riper-retry-${next}" || add_rc=$?
-      if [[ "$add_rc" != 0 ]]; then
-        if [[ "$cur" != 0 && "$_ILOOP_RETRY_EMPTY" == 1 ]]; then
-          _iloop_evt_mark partial unknown add-failed label-cleanup-only
-        fi
-        return "$add_rc"
-      fi
-      _iloop_evt_mark success unknown returned remote-write
-      log_info "重试计数已登记为 riper-retry-${next}（同族已排他清理）。"
+      require_issue_target "$num" || return 1
       ;;
-    *)
-      usage
+    reset)
+      check_permission retry-reset
+      if [[ $# != 4 || "$3" != --confirm-reset || "$4" != "$num" ]]; then
+        _iloop_evt_mark denied unknown reset-confirmation none
+        log_error "重置须用户明确授权本票。获得授权后请用 issue retry $num reset --confirm-reset $num"
+        return 1
+      fi
+      require_issue_target "$num" || return 1
       ;;
   esac
+  if ! retry_snapshot "$num"; then
+    _ILOOP_EVT_OBSERVED="$RETRY_STATE"
+    _iloop_evt_mark failed unknown "retry-$RETRY_STATE" none
+    log_error "Issue #$num 重试计数不可用 ($RETRY_STATE)，请检查完整标签。"
+    return 1
+  fi
+  cur="$RETRY_STATE"
+  original="$RETRY_LABEL"
+  if [[ "$action" == get ]]; then
+    _ILOOP_EVT_OBSERVED="$cur"
+    _ILOOP_EVT_VERIFICATION=confirmed
+    _iloop_evt_mark success unknown read none
+    printf '%s\n' "$cur"
+    return
+  fi
+  if [[ "$action" == incr ]]; then
+    if [[ "$cur" == 3 ]]; then
+      _ILOOP_EVT_OBSERVED=3
+      _iloop_evt_mark denied unknown retry-limit none
+      log_error "已达重试上限 3 次。核对原报告，新一轮仍 FAIL 才转 riper-blocked。"
+      return 1
+    fi
+    target=$((cur + 1))
+  fi
+
+  # --expect binds the report to its original K. Also compare the exact
+  # spelling just before mutation. There is no CAS between CLI requests.
+  if [[ -n "$expected" && "$expected" != "$cur" ]] ||
+     ! retry_snapshot "$num" || [[ "$RETRY_LABEL" != "$original" ]]; then
+    _ILOOP_EVT_OBSERVED="$RETRY_STATE"
+    _iloop_evt_mark failed unknown retry-changed none
+    log_error "Issue #$num 重试起点已变化或无法确认 ($RETRY_STATE)，停止写入。"
+    return 1
+  fi
+  _ILOOP_EVT_TARGET="$target"
+  if [[ -n "$original" ]]; then
+    raw_label_remove_checked "$num" "$original" 2>/dev/null || rc=$?
+    retry_verify_write "$num" remove "$rc" 0 "$cur" || return $?
+    cleaned=1
+  fi
+  if [[ "$action" == reset ]]; then
+    _ILOOP_EVT_OBSERVED=0
+    _ILOOP_EVT_VERIFICATION=confirmed
+    _iloop_evt_mark success unknown cleared none
+    if [[ "$cleaned" == 1 ]]; then _iloop_evt_mark "" "" "" remote-write; fi
+    log_info "重试计数已清零。"
+    return
+  fi
+
+  raw_label_add "$num" "riper-retry-$target" verified-set || rc=$?
+  retry_verify_write "$num" add "$rc" "$cleaned" "$cur" || return $?
+  _iloop_evt_mark success unknown incremented remote-write
+  log_info "重试计数已登记为 riper-retry-${target}。"
 }
 
 # ---------------------------------------------------------------------------
@@ -3361,13 +3488,13 @@ main() {
           cmd_issue_status "$1" "$2"
           ;;
         retry)
-          [[ $# -eq 2 ]] || usage
+          [[ $# -ge 2 ]] || usage
           case "$2" in
             incr|get|reset) ;;
             *) usage ;;
           esac
           _iloop_evt_v2 "issue.retry.$2" "$1"
-          cmd_issue_retry "$1" "$2"
+          cmd_issue_retry "$@"
           ;;
         claim)
           [[ $# -eq 2 ]] || usage

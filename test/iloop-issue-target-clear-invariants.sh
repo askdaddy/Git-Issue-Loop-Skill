@@ -64,12 +64,26 @@ with tempfile.TemporaryDirectory() as td:
 
  keep=['riper-retry-2','riper-claimed','business','pinned']
  for tool in repos:
-  for args in [['issue','priority','1','p2'],['issue','status','1','riper-plan'],['issue','retry','1','incr'],['issue','retry','1','reset'],['issue','priority','1','none'],['issue','status','1','none']]:
+  for args in [['issue','priority','1','p2'],['issue','status','1','riper-plan'],['issue','retry','1','incr'],['issue','retry','1','reset','--confirm-reset','1'],['issue','priority','1','none'],['issue','status','1','none']]:
    role='reviewer' if args[-1]=='incr' else 'planner'
    for target in ['pr','pr-fallback','unknown','unavailable']:
     cp,l,wr,ca=probe(tool,args,role=role,target=target)
     require(cp.returncode!=0 and not wr,f'{tool} rejects {target} before writes {args}',cp)
     if target in ['pr','pr-fallback']:require('Pull Request' in cp.stderr,f'{tool} PR diagnosis',cp)
+  # #120. Exercise the target gate above with a valid confirmation, then
+  # check missing authorization and missing roles independently.
+  for role,opts in [(None,['incr']),(None,['reset','--confirm-reset','1']),
+                    ('bad',['reset','--confirm-reset','1']),('planner',['incr']),
+                    ('developer',['incr']),('reviewer',['reset']),('reviewer',['reset','--confirm-reset']),
+                    ('reviewer',['reset','--confirm-reset','2'])]:
+   cp,l,wr,ca=probe(tool,['issue','retry','1',*opts],keep,role=role)
+   require(cp.returncode!=0 and l==set(keep) and not wr and not ca,
+           f'{tool} refuses {role} {opts} before remote call',cp)
+   if role=='reviewer':
+    require('reset --confirm-reset 1' in cp.stderr, f'{tool} reset migration hint',cp)
+  for role in (None,'developer'):
+   cp,l,wr,ca=probe(tool,['issue','label','1','remove','RIPER-RETRY-2'],keep,role=role)
+   require(cp.returncode!=0 and not wr, f'{tool} direct retry removal denied {role}',cp)
   for args in [['issue','priority','1','p2'],['issue','status','1','riper-plan']]:
    cp,l,wr,ca=probe(tool,args)
    require(cp.returncode==0 and wr[-1][0]=='add',f'{tool} positive Issue permits normal set',cp)
