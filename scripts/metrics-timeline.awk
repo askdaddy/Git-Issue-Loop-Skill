@@ -20,11 +20,7 @@ function timelineRead(    t,s,k,a,v,p) {
     if ($1=="pause") {
         if (NF!=4 || ($3!="?" && !number($3)) || ($4!="?" && !number($4)) ||
             ($3=="?" && $4=="?")) invalid("pause link")
-        if (!($0 in tlPause)) {
-            tlPause[$0]=t
-            if ($3!="?") tlUsed[t,$3]++
-            if ($4!="?") tlUsed[t,$4]++
-        }
+        tlPause[$0]=t
         return
     }
     if (s!~/^(gh|tea|gl-state|gl-label|gl-note|gl-mr)$/) invalid("timeline source")
@@ -109,6 +105,20 @@ function tlInterval(t,metric,a,b,name,    k,start,end) {
     if (metric=="wait") data[k]=data[k] " - - -"
     print "15 span",t,metric,(name ? name : "-"),(a ? ref[a] : "?"),(b ? ref[b] : "?")
 }
+# Count links after resolving the cutoff, independent of snapshot order.
+# Keep an in-scope start with a future end as an open wait.
+function tlPauseIndex(    row,t,f,k) {
+    for (row in tlPause) {
+        t=tlPause[row]; split(row,f)
+        k=t SUBSEP tlSource(t,"note") SUBSEP f[3]
+        if (k in tlTime && tlTime[k]>cutoff) {
+            delete tlPause[row]
+            continue
+        }
+        if (f[3]!="?") tlUsed[t,f[3]]++
+        if (f[4]!="?") tlUsed[t,f[4]]++
+    }
+}
 function tlPauses(t,    row,f,a,b) {
     for (row in tlPause) if (tlPause[row]==t) {
         split(row,f)
@@ -155,8 +165,15 @@ function tlLabels(t,    n,k,i,j,l,a,v,m,order,opened,bad,ends) {
         if (bad[v]) continue
         # Two concurrent phase labels are not two independent elapsed times.
         if (m=="phase" && a && l) {
-            for (j in ends) if (j!=k && ends[j] && !bad[tlValue[j]] && tlValue[j]!="blocked" &&
-                tlTime[a]<tlTime[ends[j]] && tlTime[j]<tlTime[l]) {
+            for (j in ends) {
+                if (j==k || bad[tlValue[j]] || tlValue[j]=="blocked") continue
+                # An unmatched transition inside this phase still proves
+                # a conflict. Adjacent phases may share a boundary.
+                if (ends[j]) {
+                    if (tlTime[ends[j]]<=tlTime[a] || tlTime[j]>=tlTime[l]) continue
+                } else if (tlKind[j]=="add") {
+                    if (tlTime[j]<tlTime[a] || tlTime[j]>=tlTime[l]) continue
+                } else if (tlTime[j]<=tlTime[a] || tlTime[j]>tlTime[l]) continue
                 l=""
                 print "15 label",t,ref[k],"overlap"
                 break
@@ -199,6 +216,7 @@ function timelines(    t,k,f,s,n,j,parts,a) {
         if (tlKind[j]!="close") print "14 basis",f[2],f[3],"missing-or-excluded-close"
     }
     for (k in tlState) if (tlKind[k]=="close") tlClose(issue[k],k)
+    tlPauseIndex()
     for (t in tlTicket) {
         tlPauses(t)
         tlLabels(t)

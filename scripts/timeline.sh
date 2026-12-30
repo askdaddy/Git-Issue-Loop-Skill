@@ -55,6 +55,7 @@ timeline_page() {
       next
     }
     $0=="!field" { field=1; next }
+    /^K[1-9][0-9]*$/ { row[++nr]=$0; next }
     $2!=num || $3!=stream || $4!~/^[1-9][0-9]*$/ { fail() }
     $1=="candidate" && NF==4 { row[++nr]=$0; next }
     $1=="point" && NF==7 && length($5)==20 && $5~/^[0-9-]+T[0-9:]+Z$/ {
@@ -80,7 +81,7 @@ timeline_page() {
     }'
 }
 
-timeline_stream() {
+timeline_pages() {
   local stream="$1" path="$2" filter page=1 seen=0 total=-1 hint=0 count
   local previous="" lines result next_hint fields status=complete reason=ok observed
   filter="\"$stream\" as \$stream | $prefix $projection"
@@ -115,6 +116,47 @@ timeline_stream() {
   printf 'stream %s %s %d %s %s %s\n' "$num" "$stream" "$((page - 1))" "$observed" "$status" "$reason"
 }
 
+# The raw total can match even when pages overlap or repeat in another
+# order. Check stable event IDs across this issue and source only. A
+# candidate number identifies a PR, not the event that mentioned it.
+timeline_stream() {
+  timeline_pages "$@" | LC_ALL=C awk '
+    $1=="stream" { status=$0; next }
+    /^K/ { if (seen[$0]++) gap=1; next }
+    $1=="point" {
+      id=$4
+      if (id in ids) {
+        gap=1
+        # Conflicting versions cannot establish either fact.
+        if (rows[ids[id]]!=$0) rows[ids[id]]=""
+        next
+      }
+      ids[id]=n+1
+    }
+    { rows[++n]=$0 }
+    END {
+      if (!status) exit 1
+      for (i=1;i<=n;i++) {
+        if (!rows[i]) continue
+        $0=rows[i]
+        if ($6=="close" && (!first || $5<first)) first=$5
+        if ($6=="opened") opened[++m]=$0
+        else print
+      }
+      # GitLab also uses opened at creation. Only an opening after
+      # a reliable closure can be a reopen, regardless of page order.
+      for (i=1;i<=m;i++) {
+        $0=opened[i]
+        if (first && $5>first) { $6="reopen"; print }
+        else if ($5==first) tie=1
+      }
+      $0=status
+      if (gap) { $6="partial"; $7="page" }
+      else if (tie && $6=="complete") { $6="partial"; $7="field" }
+      print
+    }'
+}
+
 timeline_read() {
   local num="$1" repo="$2" platform host="${2%%/*}" slug="${2#*/}"
   local base prefix projection target meta id project size=per_page=100
@@ -143,26 +185,7 @@ timeline_read() {
   prefix="$prefix $id as \$id | $project as \$project |"
   projection="$(cat "$(dirname "${BASH_SOURCE[0]}")/timeline.jq")" || return 1
   if [[ "$platform" == glab ]]; then
-    # GitLab also uses opened at creation. Check all pages, independent of
-    # their order. Only an opening after a recorded closure can be a reopen.
-    timeline_stream gl-state resource_state_events | LC_ALL=C awk '
-      $1=="stream" { status=$0; next }
-      ($4 in ids) && ids[$4]!=$0 { gap=1 }
-      { ids[$4]=$0 }
-      $6=="close" && (!first || $5<first) { first=$5 }
-      $6=="opened" { opened[++n]=$0; next }
-      { print }
-      END {
-        for (i=1;i<=n;i++) {
-          $0=opened[i]
-          if (first && $5>first) { $6="reopen"; print }
-          else if ($5==first) gap=1
-        }
-        if (!status) exit 1
-        $0=status
-        if (gap && $6=="complete") { $6="partial"; $7="field" }
-        print
-      }' || return 1
+    timeline_stream gl-state resource_state_events || return 1
     timeline_stream gl-label resource_label_events || return 1
     timeline_stream gl-note notes || return 1
     timeline_stream gl-mr related_merge_requests

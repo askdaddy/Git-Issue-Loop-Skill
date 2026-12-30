@@ -122,5 +122,8 @@ if type != "array" then error("page") else
   "N\(length)",
   (.[] | if type != "object" then "!field"
          elif wrong then error("target")
-         else try (if $platform == "glab" then gitlab else timeline end) catch "!field" end)
+         # Retain an internal key even for filtered events. They still
+         # count toward pagination and can displace a relevant record.
+         else (if (.id | positive) then "K\(.id)" else empty end),
+              (try (if $platform == "glab" then gitlab else timeline end) catch "!field") end)
 end
