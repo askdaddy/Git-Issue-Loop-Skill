@@ -324,7 +324,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 
 第 0 层先分类。进入 Issue 闭环时，在 doctor / `labels init` 通过后、加载任何角色之前执行第 1 层。本层是协议查表，不是第四个 Persona：路由判断不读业务代码、不写 spec、不为了「看看该不该调研」而预加载 PM。判定需要第三方接入时，先完成接入路由分发，再进入 PM 前置查证，完成后返回普通分发。
 
-**绑定本轮**　目标确认后、第一条业务动作之前，按 §3.9 为该任务执行一次 `bash scripts/run.sh start N`。新建 Issue 取得编号后立即绑定。只读外部贡献尚无工单时用 `unknown`，确定工单后重新绑定。暂停恢复使用 `resume`。宿主把结果绑定到当前任务的调用入口，后文各处 `git-ops.sh` 示例都经该入口透传，分发和角色权限不变。
+**绑定本轮**　目标确认后、第一条业务动作之前，按 §3.9 为该任务执行一次 `bash scripts/run.sh start N`，显式接入派发登记的任务改用 `bash scripts/host.sh start DIR N`。新建 Issue 取得编号后立即绑定。只读外部贡献尚无工单时用 `unknown`，确定工单后重新绑定。暂停恢复使用 `resume`。宿主把结果绑定到当前任务的调用入口，后文各处 `git-ops.sh` 示例都经该入口透传，分发和角色权限不变。
 
 **状态先后（用于「更早」比较）**：
 
@@ -549,7 +549,11 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 
 用户明确要求按窗口复算时依照[统计说明](references/window-metrics.md)，从已授权快照运行 `bash scripts/metrics.sh report`。只有明确指定仓库和工单并允许读取才使用 `select`。单独统计不触发选票、认领、初始化、发评论或采集。分开历史与模拟，信息不足标未知，报告各指标的分母、证据定位与排除原因。
 
-标准入口 `scripts/run.sh` 与 `git-ops.sh` 同目录。脚本路径以 Skill 根为准，工作目录保持目标项目。宿主必须为每轮独立保存上下文和下一节点序号。
+标准入口 `scripts/run.sh` 与 `git-ops.sh` 同目录。脚本路径以 Skill 根为准，工作目录保持目标项目。宿主必须为每轮独立保存上下文和下一节点序号。含 #122 的源码在 Git 仓库默认生成带仓库校验的 v3 句柄，事件仍为 v2。旧 v2 句柄无法证明仓库归属。
+
+**可选的宿主派发登记**　仅在明确接入时按[宿主示例](README_CN.md#核对宿主派发)为已知票号新建仓外私有目录。由 `host.sh start DIR N` 代替普通启动，跨 shell 和角色沿用独立目录与句柄。业务前缀改为 `bash scripts/host.sh call DIR CTX [--capture] standard`，按次指定 `--capture` 才采集。严格核对后以 `host.sh resume DIR N CTX` 换号，绑定缺失或冲突时暂停核对。按[接入说明](references/runtime-output.md#host-dispatch)停用或导出，用 [host-report](references/window-metrics.md#host-report) 分别核对入口、启用、送达与归属。只报告已接入的范围。
+
+**普通入口与通用规则**
 
 1. 启动一次，保存 `ctx=$(bash scripts/run.sh start N)` 返回的完整句柄。为本任务绑定参数前缀 `bash scripts/run.sh --context "$ctx"`，后续每次新 shell 都由宿主自动带上该前缀再追加 `--role ROLE …`，不可要求操作者逐条填号。单个工作流脚本也可由 `bash scripts/run.sh start N -- bash workflow.sh` 启动，子进程自动继承 `ILOOP_CONTEXT`。角色交接保留绑定和节点序号。切换仓库、工单、并行任务均新建独立绑定，不共享全局变量或文件。
 2. 暂停沿用本轮。恢复须先严格核对挂起记录、认领、远端和范围。再绑定 `bash scripts/run.sh resume N "$prior"` 的输出，节点从 1 开始。只在同一仓库、工单和任务有一致证据时引用原句柄。缺失或冲突传 `unknown`，不能按同票最近评论猜测。传递能力缺失要报告缺口。

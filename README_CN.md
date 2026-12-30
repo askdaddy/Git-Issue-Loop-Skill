@@ -73,6 +73,34 @@ task render 1 '# Resume'
 
 获准后用 `task --role developer issue summary 42 2 "$body"` 发布摘要，只传标题和正文。回执不明时用相同参数加 `--recover` 只读核对，冲突或读取不全时停止。平台限制与离线复测见[事件与摘要契约](references/runtime-output.md)。
 
+## 核对宿主派发
+
+含 #122 的源码可在仓库外的私有目录登记派发。下例用 Bash 在干净的 `riper/42` 分支做四次本地检查，任务目录保留在临时存储中，不访问平台。在其他项目请用 Skill 脚本绝对路径。
+
+```bash
+(
+  set -euo pipefail
+  unset ILOOP_RUN_ID ILOOP_CONTEXT ILOOP_EVENTS_FD
+  private=$(mktemp -d "${TMPDIR:-/tmp}/iloop.XXXXXXXX")
+  dir="$private/task"
+  from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ctx=$(bash scripts/host.sh start "$dir" 42)
+  bash scripts/host.sh call "$dir" "$ctx" --capture standard --role developer guard developer 42
+  bash scripts/host.sh call "$dir" "$ctx" --capture inherited --role reviewer guard reviewer 42
+  bash scripts/host.sh call "$dir" "$ctx" --capture direct --role reviewer guard reviewer 42
+  ctx=$(bash scripts/host.sh resume "$dir" 42 "$ctx")
+  bash scripts/host.sh call "$dir" "$ctx" standard --role reviewer guard reviewer 42
+  sleep 1
+  to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  bash scripts/host.sh snapshot "$dir" |
+    bash scripts/metrics.sh host-report "$from" "$to" "$to"
+)
+```
+
+预期标准入口 `entry 2/4`、采集启用 `enabled 3/4`、终态送达 `delivery 3/3`、正确归属 `attribution 2/2`。只有 `standard` 经过 `run.sh`，继承上下文的直调也会发 v2。v1 直调排除在归属分母外。恢复后换号，末次省略 `--capture` 仍登记派发。等待一秒让末次调用落在右开窗口内。
+
+换 shell 或角色时保留目录与当前句柄。真实恢复先核对挂起点，并行任务各用独立目录。停用登记时退回上文普通入口并关闭采集。结果仅限已接入任务。详见[接入与排障](references/runtime-output.md#host-dispatch)和[快照与分母](references/window-metrics.md#host-report)。
+
 ## 核对写入结果
 
 含 #121 的源码即使关闭事件采集，也会核验关票、评论、认领、释放、推送和创建 PR。v2 分开看 `write_exit_code`、`verification` 和最终 `exit_code`。例如关票已生效但丢回执时，可同时看到原码 11、`confirmed` 和最终码 11。若原码 0 却仍开放，则为 `mismatch`，最终退出非零。证据不足保留 `unknown`。
@@ -234,6 +262,7 @@ scripts/git-ops.sh       平台路由、Issue 操作与安全约束
 scripts/check-update.sh  对照远端最高稳定 tag 检查已安装 Skill 是否有更新
 scripts/feedback.sh      离线反馈草稿与全局纠错反馈队列
 scripts/metrics.sh        只读取证与按窗口离线复算
+scripts/host.sh           可选的单任务派发登记与快照导出
 scripts/run.sh            任务绑定、摘要渲染与事件去重
 scripts/claim-receipt.sh  认领回执与当前工单记录核对
 scripts/summary.sh        获授权的阶段摘要写回与核对

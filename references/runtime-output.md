@@ -1,6 +1,6 @@
 # 运行时输出与阶段摘要
 
-本协议是 iloop 的可选观测层，服务于诊断与交接可读性。它不改变角色权限、远端写入语义或产品验收判定；Issue 仍是唯一事实来源，不建本地事件日志。判定与交接统一见 SKILL.md §2.1，反馈流程见 `references/feedback-loop.md`。
+本协议是 iloop 的可选观测层，服务于诊断与交接可读性。它不改变角色权限、远端写入语义或产品验收判定；Issue 仍是唯一事实来源。默认不建本地事件日志。判定与交接统一见 SKILL.md §2.1，反馈流程见 `references/feedback-loop.md`。
 
 观测层分两部分：**脚本运行事件**（机器可读，opt-in）与**阶段摘要**（对话与 Issue 评论，人可读）。二者都是观测结果，不等于阶段完成或验收 PASS。
 
@@ -11,9 +11,22 @@
 | v0.6.24 或当前直接调用 `git-ops.sh`，无 `ILOOP_CONTEXT` | `iloop.runtime.v1`，字段集见 A | 默认单进程，可传合法 `ILOOP_RUN_ID`。旧数据缺失的字段为 unknown |
 | 当前源码 `run.sh` 或继承其任务上下文的 `git-ops.sh` | `iloop.runtime.v2`，保留 A 的公共字段，扩展见下表 | 本轮。采集关闭也能渲染同号摘要。一次调用只发一种版本 |
 
-按[中文入口](../README_CN.md)启动。宿主为每轮执行一次 `bash scripts/run.sh start 42`，将输出作为单个参数绑定到 `bash scripts/run.sh --context "$ctx"`，每次工具调用都复用这个前缀。新 shell 无须继承旧 shell 的 export。也可一次启动 `bash scripts/run.sh start 42 -- bash workflow.sh`，任务内直接执行 `git-ops.sh`。上下文只包含版本、工单、当前与前序编号，不含凭据，不授予任何权限。切换任务或仓库时丢弃原绑定，并清除旧的显式覆盖。相同工单并行也要分别启动。
+按[中文入口](../README_CN.md#复核一次运行)启动。宿主为每轮执行一次 `bash scripts/run.sh start 42`，将输出作为单个参数绑定到 `bash scripts/run.sh --context "$ctx"`，每次工具调用都复用这个前缀。新 shell 无须继承旧 shell 的 export。也可一次启动 `bash scripts/run.sh start 42 -- bash workflow.sh`，任务内直接执行 `git-ops.sh`。将句柄作为整体保存在任务内存中，不拆改字段，不用作权限凭证。切换任务或仓库时丢弃原绑定，并清除旧的显式覆盖。相同工单并行也要分别启动。
 
 `start` 在没有覆盖时生成随机编号，支持合法的显式 `ILOOP_RUN_ID`。非法覆盖、随机源故障、丢失或损坏的上下文不补造关联。工单不符时事件不沿用旧号。角色切换沿用本轮，暂停记录原节点。严格核对后执行 `bash scripts/run.sh resume 42 "$prior"`，以返回值替换绑定，节点从 1 重新编号。证据缺失或冲突用 `unknown` 代替旧句柄，不能套用其他同票会话。编号未知时仅保留本地说明，不用作有效键。
+
+含 #122 的源码在 Git 中默认生成 `v3:ISSUE:RUN:PREV:REPO` 句柄。REPO 由本地 Git 公共目录与 origin 地址计算。同一克隆下的 worktree 可共用此校验值，另一克隆、目录迁移或 origin 变更可能使句柄失效。跨仓误传时不沿用原运行号，恢复也不引用它。显式覆盖启动编号、非 Git 或无法生成绑定时保留旧 v2 语义。旧句柄可读，无法追证历史仓库。同仓同票的并行任务还需要独立的预期绑定。句柄版本不改变事件版本。
+
+<a id="host-dispatch"></a>
+### 宿主接入与停用
+
+使用含 #122 的版本时，宿主可按[中文示例](../README_CN.md#核对宿主派发)或[英文示例](../README.md#check-host-dispatch)主动登记。工作目录保持目标 Git 仓库，命令路径以 Skill 根为准。普通入口不创建任务目录。
+
+1. 在仓库外选仅宿主可访问的父目录。为已知票号的每个任务指定尚不存在的独立子目录，用 `ctx=$(bash scripts/host.sh start "$dir" 42)` 启动一次。进入新 shell、切换角色或暂停时，宿主把该任务的绝对目录和完整句柄作为两个独立参数传递。不要从票号或最近记录寻找另一份绑定。
+2. 业务调用格式为 `bash scripts/host.sh call "$dir" "$ctx" [--capture] ENTRY --role ROLE …`，替换 ENTRY 和实际角色。常规用 `standard` 经 `run.sh` 发 v2。接入现有直调时，`inherited` 为带上下文的 `git-ops.sh`，也发 v2，`direct` 为无上下文直调，发 v1。建议显式传 `guard` 的票号，避免 v1 终态缺票号。每次只选一种入口，禁止为比较而重发业务写入。
+3. 启动前登记序号、预期绑定和采集意图。省略 `--capture` 仍登记派发，加入该参数才由宿主独占本次 fd 3。业务标准流和退出码沿用原命令。对话渲染仍用 `bash scripts/run.sh --context "$ctx" render NODE BODY`，不计为业务调用。认领回执仍走[私有 fd 4](#claim-receipts)。缺事件时先核对是否支持该动作及本次捕获状态，不能由空输出推断业务结果。
+4. 核实挂起记录、远端、认领和范围后，以 `next=$(bash scripts/host.sh resume "$dir" 42 "$ctx")` 恢复。仅成功时以 `ctx=$next` 替换绑定，节点从 1 开始，保留原目录及前序。若错仓、错票、错任务、旧句柄或目录冲突，暂停核对原始配对。无法恢复时保留现场，新任务另建目录，不拼接历史、不重放。
+5. 待调用结束后以 `bash scripts/host.sh snapshot "$dir"` 向标准输出导出单任务跨运行的[脱敏快照](window-metrics.md#host-report)。仅导出受限字段，不含原始流、参数正文、身份、凭据、路径、仓库校验值或认领回执。不会自动上传。目录和导出文件均须私下保管。停用登记时移除宿主前缀，改用普通 `run.sh --context "$ctx"`，保持 `ILOOP_EVENTS_FD` 未设置。已有记录留在原处，此后未登记的调用不计入报告。
 
 ### v2 终态
 
