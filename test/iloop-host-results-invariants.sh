@@ -200,6 +200,34 @@ def distribution():
     print("PASS Q5 distribution-only copy, EN and CN failure and legacy examples")
 
 
+def duplicate_terminals():
+    task=tmp/"repeated"
+    ctx=script(host,"start",task,"7").strip()
+    hook=tmp/"repeat"
+    # Triplicate one real terminal on fd 3 without repeating the command.
+    hook.write_text(r"""
+repeat() {
+    [[ "$0" == */run.sh ]] || return 0
+    if [[ -n ${BLOCK:-} ]]; then mkdir "$BLOCK"; fi
+    exec 3> >(awk '{print; print; print}' >&3)
+}
+trap 'trap - DEBUG; repeat' DEBUG
+""")
+    args=("bash",host,"call",task,ctx,"--capture","standard","--role","reviewer","guard","reviewer","7")
+    ok=invoke(*args,BASH_ENV=str(hook))
+    snap=script(host,"snapshot",task,"--results")
+    assert snap.count("receipt ")==1 and "duplicate 1 v1 2\n" in snap
+    out=report(snap)
+    line(out,"06 action guard","matched=1","attributed=1","duplicates=2")
+    line(out,"31 duplicate 1","extra=2")
+    line(out,"04 commands","success_share=1/1")
+    clean(snap+out)
+    blocked=invoke(*args,BASH_ENV=str(hook),BLOCK=str(task/"2/duplicate"))
+    assert (ok.stdout,ok.stderr)==(blocked.stdout,blocked.stderr)
+    assert (task/"2/finish").read_text().strip()=="finish 2 completed failed"
+    print("PASS #131 one delivery, two extra terminals, duplicate storage fault preserves business result")
+
+
 def storage_faults():
     task=tmp/"faults"
     ctx=script(host,"start",task,"7").strip()
@@ -233,6 +261,7 @@ with TemporaryDirectory(prefix="QA_SECRET-") as temp:
     with ThreadPoolExecutor(3) as pool:
         jobs=[pool.submit(fixture,t) for t in platforms]
         distribution()
+        duplicate_terminals()
         storage_faults()
         guard_trials()
         for job in jobs: job.result()

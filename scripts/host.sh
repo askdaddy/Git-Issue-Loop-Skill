@@ -9,6 +9,7 @@ umask 077
 
 usage() {
   echo 'host.sh start DIR ISSUE | resume DIR ISSUE CONTEXT | snapshot DIR [--timing] [--results]' >&2
+  echo 'host.sh seal DIR CONTEXT' >&2
   echo 'host.sh call DIR CONTEXT [--capture] [--timing] standard|direct|inherited --role ROLE COMMAND ...' >&2
   exit 2
 }
@@ -60,11 +61,25 @@ check_context() {
   [[ "$1" == v3:* && "$_ILOOP_CTX_ISSUE" == "$issue" && "$_ILOOP_CTX_RUN" != unknown ]] || reject
 }
 bind_task() {
+  local pattern='^v2 (0|[1-9][0-9]{0,14}) (open|complete) '
   lock
   load_task
   read_line "$dir/context"
-  [[ "$line" == "$scope $task $1" ]] || reject
+  # Legacy bindings remain usable but cannot acquire a retrospective count.
+  witness=
+  if [[ "$line" =~ $pattern ]]; then
+    witness="${BASH_REMATCH[1]}"; state="${BASH_REMATCH[2]}"
+    if [[ "$state" == complete ]]; then
+      [[ "$mode" == seal ]] || reject
+    else
+      [[ "$witness" == "$count" ]] || reject
+    fi
+  fi
+  [[ "$line" == "${witness:+v2 $witness $state }$scope $task $1" ]] || reject
   check_context "$1"
+}
+save_context() {
+  replace context "${witness:+v2 $witness $state }$scope $task $1"
 }
 
 # Mirror git-ops argument positions, not its event emission. In particular
@@ -78,7 +93,10 @@ classify() {
     issue)
       case "${2:-}" in
         list|create) action="issue.$2" ;;
-        get|evidence|timeline|summary|comment|label|priority|status|close|reopen)
+        get)
+          action=issue.get; target="${3:-}"
+          if [[ $# == 4 && "$4" == --strict && "$version" == v2 ]]; then action=issue.get.strict; fi ;;
+        evidence|timeline|summary|comment|label|priority|status|close|reopen)
           action="issue.$2"; target="${3:-}" ;;
         retry|claim)
           target="${3:-}"
@@ -117,7 +135,7 @@ snapshot() {
     [[ -e "$path" || -L "$path" ]] || continue
     slot="${path##*/}"
     [[ "$slot" =~ ^[1-9][0-9]*$ && -d "$path" && ! -L "$path" ]] || reject
-    for file in dispatch started finish receipt; do
+    for file in dispatch started finish receipt duplicate; do
       [[ -e "$path/$file" || -L "$path/$file" ]] || continue
       [[ -f "$path/$file" && ! -L "$path/$file" ]] || reject
       [[ "$file" == receipt && ! -s "$path/$file" ]] && continue
@@ -233,6 +251,25 @@ case "$mode" in
     if [[ "$timing" == on ]]; then export_times; fi
     if [[ "$results" == on ]]; then export_results; fi
     exit ;;
+  seal)
+    [[ $# == 1 ]] || usage
+    bind_task "$1"
+    [[ -n "$witness" ]] || reject
+    if [[ "$state" == open ]]; then
+      # Reservation releases the lock before launch. Only finish proves
+      # the host has stopped writing a slot, including interrupted calls.
+      pattern='^finish ([1-9][0-9]*) (completed|interrupted) (reliable|failed|off)$'
+      for ((i=1; i<=witness; i++)); do
+        [[ -d "$dir/$i" && ! -L "$dir/$i" ]] || reject
+        read_line "$dir/$i/finish"
+        [[ "$line" =~ $pattern && "${BASH_REMATCH[1]}" == "$i" ]] || reject
+      done
+      state=complete
+      save_context "$1"
+    fi
+    unlock
+    printf 'seal v1 %s %s %s %s complete\n' "$scope" "$task" "$issue" "$witness"
+    exit ;;
   start|resume)
     [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || usage
     if [[ "$mode" == start ]]; then
@@ -243,6 +280,7 @@ case "$mode" in
       prev=unknown
       mkdir "$dir" 2>/dev/null || reject
       lock
+      witness=0; state=open
       replace host "host v1 $scope $task $issue 0"
     else
       [[ $# == 2 ]] || usage
@@ -253,7 +291,7 @@ case "$mode" in
     ctx="$(bash "$here/run.sh" "$mode" "$@")" || reject
     check_context "$ctx"
     [[ "$_ILOOP_CTX_PREV" == "$prev" && "$_ILOOP_CTX_RUN" != "$prev" ]] || reject
-    replace context "$scope $task $ctx"
+    save_context "$ctx"
     unlock
     printf '%s\n' "$ctx"
     exit ;;
@@ -280,7 +318,13 @@ bind_task "$ctx"
 classify "${@:3}"
 timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || reject
 n=$((count+1))
+[[ ${#n} -le 15 ]] || reject
 slot="$dir/$n"
+# Reserve independently of the snapshot header, before any business I/O.
+if [[ -n "$witness" ]]; then
+  witness=$((witness+1))
+  save_context "$ctx"
+fi
 replace host "host v1 $scope $task $issue $n"
 mkdir "$slot"
 printf 'dispatch %s %s %s %s %s %s %s %s %s %s\n' \
@@ -299,19 +343,22 @@ interrupted() {
 }
 save_result() {
   (set -C; [[ ! -e "$slot/$1" && ! -L "$slot/$1" ]] &&
-    printf '%s\n' "$2" > "$slot/$1") 2>/dev/null || :
+    printf '%s\n' "$2" > "$slot/$1") 2>/dev/null
 }
 receive() {
   # An early parser failure must not close the pipe under the writer.
-  local rows
-  # Only the two validated projections can reach shell memory. Keep the
+  local rows row
+  # Only validated projections can reach shell memory. Keep the
   # original receipt independent of errors writing the optional observation.
   if rows="$(filter_records "$n")" &&
      (set -C; printf '%s' "${rows%%$'\n'*}${rows:+$'\n'}" > "$slot/.receipt") &&
      mv "$slot/.receipt" "$slot/receipt"; then
-    if [[ "$rows" == *$'\n'* ]]; then
-      save_result outcome "${rows#*$'\n'}"
-    fi
+    while IFS= read -r row; do
+      case "$row" in
+        "outcome "*) save_result outcome "$row" || : ;;
+        "duplicate "*) save_result duplicate "$row" || return 1 ;;
+      esac
+    done <<< "$rows"
     return 0
   fi
   cat >/dev/null
@@ -355,7 +402,7 @@ if [[ "$capture" == on && "$version" == v2 && "$action" != unknown ]]; then
   # Check the shared action table even when no terminal was captured.
   row="process $n v1 $scope $task $issue $action $role $_ILOOP_CTX_RUN $_ILOOP_CTX_PREV $rc"
   if result_filter process "$n" 3>&- 4>&- >/dev/null 2>&1 <<< "$row"; then
-    save_result process "$row"
+    save_result process "$row" || :
   fi
 fi
 if ((rc > 128)); then

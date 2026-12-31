@@ -3528,7 +3528,13 @@ main() {
           ;;
         get)
           [[ $# -eq 1 || ( $# -eq 2 && "$2" == "--strict" ) ]] || usage
+          # Arm here only. Smoke and evidence also call the strict reader.
+          if [[ $# == 2 && "$1" =~ ^[1-9][0-9]*$ ]]; then
+            _iloop_evt_v2 issue.get.strict "$1"
+            _iloop_evt_mark failed unknown query-failed none
+          fi
           cmd_issue_get "$@"
+          _iloop_evt_mark success unknown read none
           ;;
         timeline)
           [[ $# == 2 && "$1" =~ ^[1-9][0-9]*$ ]] || usage

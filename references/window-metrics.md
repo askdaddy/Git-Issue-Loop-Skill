@@ -156,11 +156,12 @@ asof=$to
 
 |空格分隔的记录|含义|
 |---|---|
-|`host v1 SCOPE TASK ISSUE COUNT`|首行。仓库范围与任务分别为 `s-`、`t-` 加 32 位小写十六进制。COUNT 是独立分配的末序号，从未派发为 0|
+|`host v1 SCOPE TASK ISSUE COUNT`|首行。仓库范围与任务分别为 `s-`、`t-` 加 32 位小写十六进制。COUNT 是快照所列末序号，从未派发为 0。整次任务另查收尾记录|
 |`dispatch SLOT TIME ENTRY VERSION ISSUE ACTION ROLE MODE RUN PREV`|启动前分配 SLOT，范围 1 到 COUNT。UTC 时间、实际入口、事件版本、票号、规范动作、角色、采集意图 `on/off` 和预期运行与前序|
 |`started SLOT SCOPE TASK ISSUE`|启动时记录的范围、任务与票号|
 |`finish SLOT STATUS CHANNEL`|`completed` 或 `interrupted`，捕获为 `reliable`、`failed` 或 `off`。完成不保证业务成功|
 |`receipt SLOT VERSION ISSUE ACTION ROLE RUN PREV EVENT_ID TIME`|从终态提取的受限字段。这里的 receipt 与认领引用无关。事件号只去重，不能生成派发记录|
+|`duplicate SLOT v1 EXTRA`|含 #131 的版本只在同次采集收到额外同文终态时记录重复次数，不含首条。重复快照行仍只算一次，旧数据无法反推重复次数|
 
 |报告行|分子 / 分母|
 |---|---|
@@ -177,6 +178,26 @@ asof=$to
 - 送达和归属独立。15 次 v2 应发若全部收到但缺少或错用运行号，送达为 15/15，归属为 0/15。查 `missing-run`、`wrong-run`、`wrong-previous` 等，首轮预期无前序时允许两端均为 `unknown`。
 
 范围仅限本次接入。绕过派发器或连同范围边界一并遗失的调用无法追溯。真实宿主试点、隔离模拟、未接入的历史分别报告，不能从局部满分推断其他任务、全部宿主或 #112–#115 的实际覆盖率。
+
+<a id="host-seal"></a>
+### 核对整次任务与离线复算
+
+含 #131 的版本可按[中文示例](../README_CN.md#核对整次任务)或[英文示例](../README.md#verify-a-complete-task)在新任务收尾后单独保留 `seal v1 SCOPE TASK ISSUE COUNT complete`。这行来自派发时另存的计数。用 `--seal FILE` 读取可信来源的独立文件，不拼入快照。旧任务只能看局部值。新动作和重复计数需用新版读取器。
+
+1. 先看 `05 completeness`。`sealed` 为收尾数，`registered` 为实际登记数。`state=complete` 要求同范围、同任务、同票、已完成，且收尾数、快照上界及全部派发槽相符，含窗外槽。它只证明登记完整，不能证明每次都收到终态或命令成功。
+2. `state=conflict` 时按 `reason` 查缺槽或数量不符。例如收尾数为 15，删掉第 15 槽再把上界改为 14，仍会出现 `count-mismatch`。缺收尾、未完成或错任务为 `unknown`。仅当完整且没有窗外派发时才显示 `rates=task`。`rates=window` 下只能引用可证的局部值。两份证据同时遗失或被协同改写时无法证明原始总数。
+3. `06 action` 按窗内动作列出登记 `registered`、支持 `supported`、启用 `enabled`、应发 `expected`、匹配 `matched` 和正确归属 `attributed`。`enabled` 统计所有已启动且开启采集的调用，`expected` 仅计其中受支持的调用。旧 `issue.get` 仍列 `unsupported`，新版 v2 严格读取查 `issue.get.strict`。即使读取失败，其匹配终态仍计送达。无法识别的动作统一列在 `unknown` 下。
+4. `07 window-counts` 按相同字段汇总窗内各动作的可见计数。若证据冲突导致无法判定动作或是否入窗，请查 `05 completeness` 和 `30 slot`，不要用可见计数推算整任务分母。
+5. `missing` 为可靠采集但截止时未收到，`duplicates` 为采集时额外同文终态数，详见 `31 duplicate`。`misbound` 为已送达但归属错误或缺失的 v2 调用。结合 `01 host` 与 `30 slot` 区分停采、未支持、未知动作、中断、未结束、捕获失败、未启动与冲突，不把这些计数相加当作丢失量。
+
+**独立复算**　仅保留 `host.txt`、独立收尾文件和三个时间参数。在另一环境使用相同版本的脚本，从源码根运行下例。把 `private` 指向这三份输入所在的私有目录。无需原工作树、任务句柄、平台或凭据。重复运行应得到相同的逐槽报告。
+
+```bash
+read -r from to asof < "$private/window" &&
+  bash scripts/metrics.sh host-report "$from" "$to" "$asof" --seal "$private/seal" < "$private/host.txt"
+```
+
+**清理**　复算后核对临时目录路径及归属。仅删除示例创建的临时仓库、任务目录和不再需要的复算文件。真实任务先确认已结束、无需恢复并满足留存要求。不要归档整个任务目录、绑定文件、命令输出、原始事件或认领回执。
 
 <a id="command-timing"></a>
 ### 5.1 单次命令耗时

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #122 Q3: feed synthetic, independently numbered host records to the offline CLI.
+# #122 / #131 Q3: feed independently numbered host records to the offline CLI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset PYTHONOPTIMIZE
@@ -30,8 +30,9 @@ def report(data, head=header, window=(start, end, cutoff), reject=False):
     cp = subprocess.run(["bash", "scripts/metrics.sh", "host-report", *window],
                         input="\n".join([head, *data]) + "\n", text=True, capture_output=True, timeout=10)
     assert cp.returncode == (2 if reject else 0), (cp.stderr, cp.stdout)
+    assert "QA_PRIVATE" not in cp.stdout + cp.stderr
     if reject:
-        assert not cp.stdout and "QA_PRIVATE" not in cp.stderr, cp
+        assert not cp.stdout, cp
     return cp.stdout
 
 
@@ -56,13 +57,28 @@ def check(data, rates, *details, head=header):
     return out
 
 
+def counts(out, values, action=None, **exceptions):
+    label = f"06 action {action} " if action else "07 window-counts "
+    row, = [line[len(label):] for line in out.splitlines() if line.startswith(label)]
+    fields = "registered supported enabled expected matched attributed".split()
+    expected = dict(zip(fields, values))
+    expected.update({name.replace("_", "-"): n for name, n in exceptions.items()})
+    actual = dict(pair.split("=") for pair in row.split())
+    assert expected.keys() <= actual.keys(), row
+    assert all(int(v) == expected.get(k, 0) for k, v in actual.items()), row
+
+
 full = ("15/15",) * 4
 healthy = check(rows, full, "missing-dispatch=0", "conflict=0")
+counts(healthy, (15,) * 6)
 assert healthy.count("matched correct") == 15
 assert report(rows[::-1] + rows) == healthy
+counts(check(rows + ["duplicate 5 v1 2"], full), (15,) * 6, duplicates=2)
 for actual, reason in (("unknown", "missing-run"), (other, "wrong-run")):
     altered = [x.replace(run, actual) if x.startswith("receipt ") else x for x in rows]
-    assert check(altered, (*full[:3], "0/15")).count("matched " + reason) == 15
+    out = check(altered, (*full[:3], "0/15"))
+    assert out.count("matched " + reason) == 15
+    counts(out, (15, 15, 15, 15, 15, 0), misbound=15)
 partial = ("15/15", "15/15", "14/15", "14/15")
 check(rows[:-1] + [slots[0][-1]], partial, "30 slot 15 standard v2 on uncovered missing-receipt")
 off = prefix + [dispatch.replace(" on ", " off "), started, "finish 15 completed off"]
@@ -92,8 +108,32 @@ check(prefix + [dispatch.replace("issue.close", "issue.clsoe"), started, finish]
 check(prefix + [dispatch.replace("issue.close", "issue.get"), started, finish],
       ("15/15", "14/14", "14/14", "14/14"), "unsupported=1", "unknown-action=0")
 check([x for x in rows if not x.startswith("receipt ")], (*full[:2], "0/15", "0/15"))
-check([], ("unknown:no-eligible-calls",) * 4, "denominator=0", head=scope_row + "0")
+counts(check([], ("unknown:no-eligible-calls",) * 4, "denominator=0", head=scope_row + "0"), (0,) * 6)
 print("PASS standard vs inherited vs direct, supported vs unknown, empty denominators")
+
+# One window mixes historical, unknown and strict reads. Only the capture
+# record proves two extra emissions, even when all exported rows are replayed.
+mixed = []
+reads = ["issue.get", "QA_PRIVATE"] + ["issue.get.strict"] * 6
+for i, (slot, old, action) in enumerate(zip(slots, actions, reads), 1):
+    d, s, f, r = (line.replace(old, action) for line in slot)
+    if i == 3:
+        d, f = d.replace(" on ", " off "), "finish 3 completed off"
+    if i == 6:
+        f = "finish 6 interrupted reliable"
+    mixed.extend([d, s, f])
+    if i > 4:
+        mixed.append(r.replace(run, other) if i == 7 else r)
+mixed.extend(rows[4 * len(reads):])
+mixed.append("duplicate 5 v1 2")
+out = check(mixed, ("15/15", unknown, unknown, unknown), "31 duplicate 5 extra=2")
+assert report(mixed[::-1] + mixed) == out
+counts(out, (1, 0, 1, 0, 0, 0), "issue.get", unsupported=1)
+counts(out, (1, 0, 1, 0, 0, 0), "unknown", unknown_action=1)
+strict = dict(off=1, missing=1, duplicates=2, interrupted=1, misbound=1)
+counts(out, (6, 6, 5, 5, 3, 2), "issue.get.strict", **strict)
+counts(out, (15, 13, 14, 12, 10, 9), unsupported=1, unknown_action=1, **strict)
+print("PASS per-action and window counts, old and strict reads, private unknown action, duplicate vs replay")
 
 for evidence, reason in [(started.replace(scope, "s-" + "1" * 32), "wrong-scope"),
                          (started.replace(task, "t-" + "2" * 32), "wrong-task"),

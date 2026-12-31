@@ -26,6 +26,7 @@ function valid() {
         $9~/^(on|off)$/ && run($10) && run($11)
     if ($1=="started") return NF==5 && token($3,"s") && token($4,"t") && positive($5)
     if ($1=="finish") return NF==4 && $3~/^(completed|interrupted)$/ && $4~/^(reliable|failed|off)$/
+    if ($1=="duplicate") return NF==4 && $3=="v1" && positive($4) && length($4)<=15
     if ($1=="receipt") return NF==10 && $3~/^v[12]$/ && (positive($4) || $4=="unknown") &&
         supported($3,$5) && role($6) && run($7) && run($8) && token($9,"e") && utc($10)
     return 0
@@ -43,5 +44,9 @@ capture_slot!="" {
 }
 END {
     if (bad) exit 2
-    if (projected!="") { print projected; eventOutcome() }
+    if (projected!="") {
+        print projected
+        eventOutcome()
+        if (NR>1) print "duplicate",capture_slot,"v1",NR-1
+    }
 }
