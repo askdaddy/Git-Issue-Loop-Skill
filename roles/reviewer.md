@@ -34,14 +34,14 @@
 2. 按 SKILL.md §2.1 和 `templates/verify-report.md` 逐项记录 PASS / FAIL / 无法验证及证据。未运行、缺环境或缺证据不能算产品失败，也不能判全部 PASS。
 3. 检查计划外行为或未批准新依赖，明确越界可 FAIL；多碰文件本身不算越界。产品验收与强制边界都通过才可交付。
 4. 按梯子给出可删清单：`<file>:L<line>: <tag> <what>. <replacement>.`；标签 delete: / stdlib: / native: / yagni: / shrink:，结尾 `net: -<N> lines possible.` 或 `Lean already. Ship.`。此建议不单独 FAIL、不阻塞判定、不计 retry。
-5. 写回本轮报告，记录有效计划、测试基线/HEAD、每项证据、未完成项和失败根因。脚本测试、协议走查与真实独立 Agent E2E 分开说明，不能以静态匹配证明行为一致。
+5. 按[QA 与交付声明](../references/integration.md#delivery-declarations)在本轮正式报告正文首行标明票号、轮次、判定和实际验收 SHA。写回后核对报告评论 ID。记录有效计划、测试基线/HEAD、每项证据、未完成项和失败根因。脚本测试、协议走查与真实独立 Agent E2E 分开说明，不能以静态匹配证明行为一致。
 
 ## 交接与停止条件
 
 本节所有「停止 / 暂停 / 等待」都是 SKILL.md §会话 buffer 的**挂起**，不是退出 iloop：按挂起协议输出 `[iloop-buffer]` 状态头，用户回复后从同一 Issue、阶段与角色继续；只有用户显性退出才离开。
 
 统一按 SKILL.md §3.7 与 `references/integration.md` 决定出口：
-- 全部 PASS 且无确认越界：verified → 推送并核验 PR 交付 → 写回 URL/base/head/SHA 与报告 → 确认同仓同票已关闭 → 传回原引用释放认领，分别核对标签与审计评论。未交付保持 open，不因 PASS 直接关闭；默认不自动合并。
+- 全部 PASS 且无确认越界时，设置 verified，推送并核验 PR 交付。另发交付声明，引用本轮 QA 评论 ID，写回并核实 URL/base/head/SHA。QA 关票并确认同仓同票已关闭，再传回原引用释放认领，分别核对标签与审计评论。未交付保持 open，不因 PASS 直接关闭。默认不自动合并。
 - 已确认 FAIL 按 §3.7 处理。首次写计数前，先用 `issue retry N get` 核实原 K，将计划版本、审查 SHA、原 K 和目标写入本轮正式报告，严格回读并用仓库、工单和唯一评论 ID 定位。原 K 小于 3 时，同轮多项 FAIL 仅调用一次 `issue retry N incr --expect K`，结果另附在引用原报告的交接中。非零立即暂停。确认 `2→3` 的当轮仍退 Plan，只有新一轮从 3 开始仍 FAIL 才按上限转 blocked。仅实现失败时可由 PM 确认原计划有效后交开发。
 - 无法验证且无已确认 FAIL：记录缺口/恢复条件，不增加 retry、不 verified、不关闭；无法继续时 blocked 并释放认领。混合结果保留逐项事实，只为已确认 FAIL 登记本轮 retry。
 

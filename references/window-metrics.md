@@ -42,7 +42,7 @@ bash /path/to/iloop/scripts/metrics.sh report example.org/team/project \
   2026-12-01T10:00:00Z 2026-12-01T10:30:00Z 2026-12-01T10:40:00Z < /private/sample.txt
 ```
 
-窗口是左闭右开区间，统一按 UTC 计算，截止点含本秒且不得早于窗口终点。保留窗口外判断首次、复审或跨窗所需的证据。报告按行首排序，`00–04` 是范围与汇总，`10–11` 定位工单与证据，`12–15` 追溯时间线，`20–24` 解释每项判定和区间，`30–31` 用于事件对账。区间数字端点是 UTC Unix 秒。
+窗口是左闭右开区间，统一按 UTC 计算，截止点含本秒且不得早于窗口终点。保留窗口外判断首次、复审或跨窗所需的证据。报告按行首排序，`00–04` 是范围与汇总，`10–11` 定位工单与证据，`12–16` 追溯时间线，`20–24` 解释每项判定和区间，`30–31` 用于事件对账。区间数字端点是 UTC Unix 秒。
 
 - `first-pass` 以首份正式 QA 报告入窗的票为群体，首过票数除以首轮可判定的票数。`rework` 以同一群体中返工与否可判定的票为分母，至少一轮已确认退回重做的票为分子，另列已确认轮数。首轮混有待验与明确失败按失败。只有无法验证的首轮单列。复审不改变首轮。仅报告 FAIL 而返工轨迹不明时 REWORK 必须填 `?`。
 - 阶段按闭合实例裁剪至窗口，先合并同票重叠区间。阻塞优先于等待。`-net` 仅扣除已核实的等待和阻塞并集。等待及阻塞的有效数是合并后的段数，未知和排除数按不能合并的输入段计。认领按同票唯一匿名号配对，缺键的端点逐条保留。未结束或晚于截止才结束不补时。均值以对应的有效段数为分母。这些时间不代表人工工时。
@@ -111,13 +111,49 @@ DATA
 
 1. 每次关闭单独核对同票、本轮、未编辑的最早有效交付评论，确认当时的仓库、PR/MR、base、head 和验收提交，排除更早依据后才追加 `basis N 关闭ID 评论ID PR号`。编号须与 `note` 一致。若评论以可验证证据确认已进上游，`note` 值为 `-`，末列改填 `upstream`。只有提及、创建或后续合并时不填。缺必要来源、同秒无法排序或跨重开沿用旧依据均保留未知。没有可判定机会时不报比例。
 2. 用标签增删定位阶段和阻塞。`verified` 仅作记录。若另一阶段在本阶段内开始但尚未结束，仍按阶段重叠处理。手工核对暂停与恢复的唯一对应关系，追加 `pause N 暂停评论ID 恢复评论ID`。使用未编辑的评论，跨运行另核实前序关系。单端缺失填 `?`，两端均缺时不造行。截止后才开始的暂停不参与本次计算。截止前已暂停、截止后才恢复时，受影响的阶段净值未知。查全等待与阻塞后才写 `trail N full`。缺结束或轨迹冲突不能补零。评论间隔不能估算人工工时。
-3. 同票不要混用第 2 节的 `phase`、`block`、`wait`、`close`。正式 QA 轮次与返工仍按原规则补 `review`，核实后才把 `ticket` 改为 `complete`。认领可从同仓同票的 `select` 快照取 `claim/release` 行，仅按唯一匿名号配对。
+3. 同票不要混用第 2 节的 `phase`、`block`、`wait`、`close`。无声明的旧票按原规则补 `review`，核实后才把 `ticket` 改为 `complete`。含[结构化声明](#delivery-replay)的票不要混入人工 QA 轮次或用 `basis` 覆盖冲突。认领可从同仓同票的 `select` 快照取 `claim/release` 行，仅按唯一匿名号配对。
 
 **缺失排查**。命令失败先检查参数与 origin，丢弃失败输出。`ticket N missing` 先检查目标是否为工单、权限及 CLI 能力。
 
 - 查 `12 stream` 页数和原因。`unavailable` 查来源支持和访问权限，`page` 查跳页、重复页、跨页事件 ID 重叠、中断或超过每个来源 1000 页的限制。即使总条数吻合，翻页时排序变化仍可能造成遗漏。`field` 查必要字段。报告中的 `missing absent` 表示快照缺少该来源行。任一来源不全时，关票顺序与阶段净值均保留未知。
 - 按 `14 closure` 的依据和关联编号、`15 span` 的端点回查 `13 point`。有冲突时查看 `15 label` 或 `15 pause`。`overlap` 表示已发现阶段重叠。`possible-overlap` 表示另一阶段只有更早的开始或更晚的结束，无法排除重叠。此时保留已测得的阶段跨度，净值未知。首尾相接的阶段互不重叠。
 - `13 candidate` 只能帮助定位。不能把读失败当成空历史，也不能用当前标签或最终合并状态回填。
+
+<a id="delivery-replay"></a>
+### 3.2 按关闭 ID 核对交付与正式 QA
+
+含 #132 的版本从[两条正式评论](integration.md#delivery-declarations)提取声明。按上节采集时，GitHub 和 Gitea / Forgejo 从同仓读取指定 PR，GitLab 读取指定 MR。只用数字编号构造 GET 请求，不访问正文链接。核对仓库与编号、目标和来源分支、头提交及创建时间。详情在采集时读取，无法还原期间每次变动。PR 创建晚于交付声明或当前头提交与验收 SHA 不符时，保留未知。此检查不替代关票前的交付核验。
+
+快照在原 `point` 行之外记录以下字段。SRC 是 `gh`、`tea` 或 `gl-note`。ID 取同来源的评论 ID，时间按对应 `point` 核对。没有正文、作者或认领回执。保留仓库标识、数字 ID 和提交号的文件仍应限制访问。
+
+|新增行|含义|
+|---|---|
+|`qa N SRC ID v1 ROUND VERDICT SHA`|正式 QA 声明。票内轮次从 1 连续递增，判定为 `pass`、`fail` 或 `unknown`|
+|`delivery N SRC ID v1 ROUND QA_ID PR SHA CHECK`|引用同票通过报告的数字 ID。仅 `verified` 表示详情吻合。其他结果为 `wrong-repo`、`wrong-pr`、`wrong-branch`、`wrong-sha`、`missing-pr`、`late-pr` 或 `missing-field`|
+|`defect N SRC ID KIND REASON`|声明异常。KIND 为 `qa`、`delivery` 或 `both`。检查 `malformed`、`edited`、`duplicate`、`wrong-issue`、`wrong-repo`、`wrong-branch` 或 `unsupported-version`|
+
+**双链接离线复算**　在源码根目录运行。以下合成样例模拟交付评论 107 同时引用基线 #6 和本次交付 #7，快照中的 `verified` 模拟已完成的详情核对。真实快照由采集器生成，不手填核验结论。
+
+```bash
+bash scripts/metrics.sh report github.com/example/project \
+  2026-12-01T10:00:00Z 2026-12-01T10:30:00Z 2026-12-01T10:40:00Z <<'DATA'
+snapshot v1 github.com/example/project sample fixture
+ticket 42 partial
+stream 42 gh 1 2026-12-01T10:45:00Z complete ok
+point 42 gh 106 2026-12-01T10:20:00Z note -
+qa 42 gh 106 v1 1 pass aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+point 42 gh 107 2026-12-01T10:22:00Z note -
+candidate 42 gh 6
+candidate 42 gh 7
+delivery 42 gh 107 v1 1 106 7 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa verified
+point 42 gh 108 2026-12-01T10:23:00Z close -
+DATA
+```
+
+- 查 `16 delivery 42 108`。预期 `mode=structured`、`note=107`、`qa=106`、`round=1`、`pr=7`、验收 `sha` 和 `yes`。交换两行 `candidate` 不影响结果。将 `verified` 改为 `wrong-sha` 时，模式仍为结构化，判定应为 `unknown`。旧数据仍可查 `14 closure`，人工依据为 `mode=manual`，没有依据为 `mode=unknown`。缺失的关联字段用 `?` 标记，不能凭候选链接补齐。
+- 每次关闭独立核对。重开后须有本周期的有效 QA 和唯一交付。可证先关后交为 `no`。同秒无法排序、缺页、重复或冲突声明均不能证明符合。快照行原样重放不增加次数。
+- 查 `24 review` 和 `02 rate final-pass`。只有包含结构化声明的报告才增加末轮通过率。与首验相同，按首轮入窗选票，以截止点末轮可判定的票为分母。样例首验、末轮通过各 1/1。来源完整、正式轮次从 1 连续且时间递增时可单独核对 QA，不把整票 `partial` 改成 `complete`。
+- 结构化返工以失败后、下一轮前唯一的 `add plan` 为据，不能跨关闭或重开取证。若没有下一轮，最多观察到截止秒。失败本身不能证明已返工。
 
 ## 4. 可选的事件对账
 

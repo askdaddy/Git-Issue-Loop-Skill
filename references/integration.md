@@ -19,6 +19,27 @@
 - **创建**　gh、glab 优先按同仓规范 URL 中的 PR/MR 编号读取详情。未取得编号时按 base/head 查所有状态，候选完整且唯一才再按号取详情。核对同仓、编号、开放状态、base、head 和 PR 本身的 head SHA。矛盾回执、错仓、多个候选、缺页或字段不足均停下。tea 0.16 的结构化字段缺 PR head SHA，回查后保留 `unknown`，需人工补证。不能用 `base-commit` 或普通分支 SHA 代替。
 - **恢复**　保留已知编号或可信 URL。无编号先用 `integration pr-list N [--base 分支]` 查重，再用 `integration pr-view PR编号` 复核。v2 `pr` 可能是查看参数或创建时取得的编号。旧版 `returned` 只表示命令成功。`empty` 仅说明输出为空，`rows` 可能含表头或其他分支，`read` 仅说明详情有返回。证据不完整保持暂停，禁止重新创建或关票。
 
+<a id="delivery-declarations"></a>
+### 把 QA 轮次与交付相连
+
+含 #132 的版本用两条独立的 Issue 评论记录 QA 和交付。每条评论只写一行声明，放在传给 `issue summary` 的正文第一行，随后再写标题、正文和证据链接。脚本会在前面加一行 `iloop-summary`。使用单个半角空格分隔，实际评论不加缩进、引号或代码围栏。不要在同一评论中引用另一条声明的原文，代码块中的重复标记也会造成歧义。以下均为示例。
+
+**正式 QA 报告**　核实同票历次正式报告，按票从 1 连续编号，重开不清零。不要从 retry 标签、报告标题或节点号推算。首行格式为 `<!-- iloop-qa v1 N ROUND VERDICT SHA -->`。按报告结论填 `pass`、`fail` 或 `unknown`。SHA 是本轮实际验收的完整提交号，40 或 64 位小写十六进制字符。缺少轮次或完整提交证据时说明缺口，不编造声明。
+
+```text
+<!-- iloop-qa v1 42 1 pass aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+```
+
+**交付记录**　先确认适用的 PASS 报告已发表并回读其平台数字评论 ID，再按上节核实同仓 PR/MR。另发一条评论，首行格式为 `<!-- iloop-delivery v1 N ROUND QA_ID SHA HOST/OWNER/REPO PR BASE HEAD -->`。沿用同票同轮的 SHA，须与 PR/MR 头提交一致。仓库不带协议或 `.git`，填实际编号、目标分支与来源分支 `riper/N`。下例中 106 是 QA 评论 ID，7 是 PR 号。正文可引用其他基线链接。
+
+```text
+<!-- iloop-delivery v1 42 1 106 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa github.com/example/project 7 main riper/42 -->
+```
+
+v1 支持以字母、数字或下划线开头的 ASCII 目标分支名，其余字符还允许点、斜杠和连字符，须符合 Git 分支命名规则。超出此范围时保留实际分支和人工证据，不为统计改名。
+
+**关闭与回查**　关票前回读交付评论并确认唯一，保留其数字 ID 和永久链接。不预填未来的关闭 ID。交付提交变化须重新核验，不沿用旧轮次。写入不明走[只读恢复](runtime-output.md#write-recovery)，不编辑旧评论或重发。关票后可用[时间线报告](window-metrics.md#delivery-replay)按平台事件 ID 复查。声明只供核对，不能证明评论者权限或测试真实执行，也不改变上节的交付条件。
+
 ## 文档与交付版本
 
 按 [Well-Docs](well-docs.md) 复用验收证据。交付前 QA 核对最终提交与报告一致，提交变化时重验受影响的说明。批次收尾从上次可核基线复查多票共同影响的入口和示例，交接遗留项。仅在 PR 或已合入的能力不能标成已发布。
@@ -37,7 +58,7 @@
 2. `./scripts/git-ops.sh --role reviewer integration push N`，只向 origin 的同名分支推送，无 force。
 3. `integration pr-list N [--base <branch>]` 查同 base/head 的 open/closed PR（tea 需人工核对 head/base）。输出最多 100 条；若达到上限或无法完整确认，停止报告去重未完成，不能直接 create。已有 PR 用 `integration pr-view PR编号` 回读；同名已关闭未合并需交回用户，不能盲目重建。用户可在官方 CLI 的人工流程完成分页，Agent 不绕过包装器。
 4. 无重复时用 `integration pr-create N "标题" 正文文件 [--base <branch>]`（gh/glab/tea）。正文描述问题、行为及验证，引用 Issue，避免 `Closes/Fixes/Resolves #N`，由 QA 独立关闭。
-5. 复核 PR URL、base/head、提交 SHA 和状态，将交付证据写回 Issue 并核实评论。QA 关票后回读同仓同票已关闭，再用原引用释放认领，分别核实标签与释放评论。
+5. 复核 PR URL、base/head、提交 SHA 和状态，按[本轮声明](#delivery-declarations)将交付证据写回 Issue 并核实评论。QA 关票后回读同仓同票已关闭，再用原引用释放认领，分别核实标签与释放评论。
 
 `--base <branch>` 用于集成分支不是远端默认分支的仓库（例如长期 `2026` 分支）。省略时保持默认分支行为。脚本要求 base 在 `origin` 上存在、通过 `git check-ref-format` 校验且不等于源分支 `riper/N`；读取失败或无法确认时 fail closed，不静默回退默认分支。`pr-list` 与 `pr-create` 必须使用同一个 `--base`；`workspace start N --base <ref>` 可让工作区与目标 base 对齐。传入 `origin/<branch>` 时按 `<branch>` 处理。
 

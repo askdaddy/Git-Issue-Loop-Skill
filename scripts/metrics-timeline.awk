@@ -28,6 +28,10 @@ function timelineRead(    t,s,k,a,v,p) {
     if (t in tlProvider && p!=tlProvider[t]) invalid("mixed providers")
     tlProvider[t]=p
     k=t SUBSEP s
+    if ($1~/^(qa|delivery|defect)$/) {
+        readDeclaration(k SUBSEP $4)
+        return
+    }
     if ($1=="stream") {
         if (NF!=7 || (!number($4) && $4!="0") || $5!~/Z$/ || $6!~/^(complete|partial|missing)$/ ||
             $7!~/^(ok|unavailable|page|field)$/ || ($6=="complete")!=($7=="ok") ||
@@ -65,15 +69,23 @@ function tlNote(t,id,    k) {
 }
 # The attestation identifies the earliest applicable, verified delivery for
 # exactly this closure. Neither a PR link nor its subsequent merge is proof.
-function tlClose(t,k,    link,b,h,x,c,u,state,why,j,lastClose,lastOpen) {
+function tlClose(t,k,    link,b,h,x,c,u,state,why,j,lastClose,lastOpen,proof,mode) {
     link=tlBasis[t,ref[k]]; split(link,b)
-    h=tlNote(t,b[4]); x=tlTime[k]; c=tlTime[h]
+    x=tlTime[k]
+    mode=(link ? "manual" : "unknown")
+    if (declared[t] && cycleEvidence(t,x,proof)) {
+        mode="structured"
+        if (link && (b[4]!=proof["note"] || b[5]!=proof["pr"])) proof["why"]="conflicting-basis"
+        b[4]=proof["note"]; b[5]=proof["pr"]
+    }
+    h=tlNote(t,b[4]); c=tlTime[h]
     state="unknown"
     if (!inside(x)) { state="excluded"; why="outside" }
     else if (tlGap[t]) why="incomplete-source"
-    else if (!link) why="no-basis"
+    else if (proof["why"]) why=proof["why"]
+    else if (mode=="unknown") why="no-basis"
     else if (!h) why="unverified-note"
-    else if ("#" (b[5]=="upstream" ? "-" : b[5]) != "#" tlValue[h]) why="wrong-reference"
+    else if (mode=="manual" && "#" (b[5]=="upstream" ? "-" : b[5]) != "#" tlValue[h]) why="wrong-reference"
     else if (c==x) why="unproven-order"
     else {
         for (j in tlState) {
@@ -89,8 +101,11 @@ function tlClose(t,k,    link,b,h,x,c,u,state,why,j,lastClose,lastOpen) {
             why=(c<x ? "prior-evidence" : "confirmed-deviation")
         }
     }
-    print "14 closure",t,tlSource(t,"state"),ref[k],"basis=" (link ? b[4] : "?"),
-          "reference=" (link ? b[5] : "?"),"source=" tlSource(t,"note"),state,why
+    print "14 closure",t,tlSource(t,"state"),ref[k],"basis=" (b[4] ? b[4] : "?"),
+          "reference=" (b[5] ? b[5] : "?"),"source=" tlSource(t,"note"),state,why
+    print "16 delivery",t,ref[k],"mode=" mode,"note=" (b[4] ? b[4] : "?"),
+          "qa=" (proof["qa"] ? proof["qa"] : "?"),"round=" (proof["round"] ? proof["round"] : "?"),
+          "pr=" (b[5] ? b[5] : "?"),"sha=" (proof["sha"] ? proof["sha"] : "?"),state,why
     classify("close","opportunity",t "/" ref[k],state,why)
 }
 # Feed only linked, typed intervals into the same clipping, union and
@@ -214,6 +229,7 @@ function timelines(    t,k,f,s,n,j,parts,a) {
             tlTies[t,f[7],tlTime[k]]++
         }
     }
+    prepareDeclarations()
     for (k in tlBasis) {
         split(tlBasis[k],f)
         j=f[2] SUBSEP tlSource(f[2],"state") SUBSEP f[3]

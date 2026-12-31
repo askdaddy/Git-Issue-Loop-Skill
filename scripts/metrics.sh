@@ -69,7 +69,7 @@ case "${1:-}" in
     # Pass arguments as data, never awk source, file names or escape-bearing -v values.
     result="$(REPO="$repo" START="$1" STOP="$2" ASOF="$3" HOST_SEAL="$seal" \
       awk "${reader[@]}" -f "$here/metrics.awk" -f "$here/metrics-timeline.awk" \
-        -f "$here/metrics-facts.awk" -f "$here/metrics-events.awk")" || exit 2
+        -f "$here/metrics-delivery.awk" -f "$here/metrics-facts.awk" -f "$here/metrics-events.awk")" || exit 2
     printf '%s\n' "$result" | sort
     ;;
   *) usage ;;

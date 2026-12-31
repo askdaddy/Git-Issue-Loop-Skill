@@ -34,6 +34,7 @@
       "scripts/metrics-host.awk",
       "scripts/metrics-select.awk",
       "scripts/metrics-timeline.awk",
+      "scripts/metrics-delivery.awk",
       "scripts/timeline.sh",
       "scripts/timeline.jq",
       "references/window-metrics.md",
