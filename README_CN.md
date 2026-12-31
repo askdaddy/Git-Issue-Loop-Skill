@@ -103,6 +103,36 @@ task render 1 '# Resume'
 
 含 #124 的版本可将示例中的 `--capture` 换成 `--capture --timing`，并用 `snapshot "$dir" --timing` 查看[单次命令耗时](references/window-metrics.md#command-timing)。可选探针使用已有的 Python 3.10+ 单调时钟，包含启动和采集开销。缺测保留未知。给旧读取器导出时省略快照的计时选项。
 
+### 核对整次任务
+
+含 #131 的版本可为新任务独立保存最终派发总数。从源码根目录用 Bash 运行下例。它在临时仓库做一次本地检查，不访问平台，不上传。确认所有调用都已结束后再用 `seal` 收尾。收尾成功后该任务不再接受派发或恢复。
+
+```bash
+private=$(mktemp -d "${TMPDIR:-/tmp}/iloop.XXXXXXXX") && (
+  set -euo pipefail
+  umask 077
+  unset ILOOP_RUN_ID ILOOP_CONTEXT ILOOP_EVENTS_FD
+  scripts="$PWD/scripts"
+  dir="$private/task"
+  git init -q -b riper/42 "$private/repo"
+  cd "$private/repo"
+  from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ctx=$(bash "$scripts/host.sh" start "$dir" 42)
+  bash "$scripts/host.sh" call "$dir" "$ctx" --capture standard --role reviewer guard reviewer 42
+  set -C
+  bash "$scripts/host.sh" seal "$dir" "$ctx" > "$private/seal"
+  bash "$scripts/host.sh" snapshot "$dir" > "$private/host.txt"
+  sleep 1
+  to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  printf '%s %s %s\n' "$from" "$to" "$to" > "$private/window"
+  bash "$scripts/metrics.sh" host-report "$from" "$to" "$to" --seal "$private/seal" < "$private/host.txt"
+)
+```
+
+预期 `05 completeness state=complete` 且 `rates=task`。`06 action guard` 从 `registered` 到 `attributed` 六项均为 1。缺少收尾记录时整任务完整性未知。即使完整也仅涵盖登记过的调用。将 `seal` 与 `host.txt` 分开保管，保留 `window`，删除临时目录前先看[离线复算与清理](references/window-metrics.md#host-seal)。
+
+在获准读取的真实任务中，开启采集的 v2 顶层 `issue get 42 --strict` 无论成功或失败都发一条 `issue.get.strict` 终态，不含工单及评论正文。普通和历史 `issue.get` 仍不计入应发。
+
 ### 从宿主报告定位失败
 
 含 #130 的版本在开启 `--capture` 时保留脱敏结果。加 `snapshot "$dir" --results` 显式导出，可同时用 `--timing`。从源码根目录用 Bash 执行下面的本地示例。它在临时仓库的 `riper/8` 上检查工单 7，预期提示分支不一致并退出 1。第二份报告只读旧格式，不会再次执行命令。
@@ -297,7 +327,7 @@ scripts/git-ops.sh       平台路由、Issue 操作与安全约束
 scripts/check-update.sh  对照远端最高稳定 tag 检查已安装 Skill 是否有更新
 scripts/feedback.sh      离线反馈草稿与全局纠错反馈队列
 scripts/metrics.sh        只读取证与按窗口离线复算
-scripts/host.sh           可选的单任务派发登记与快照导出
+scripts/host.sh           可选的单任务派发登记、收尾与快照导出
 scripts/run.sh            任务绑定、摘要渲染与事件去重
 scripts/claim-receipt.sh  认领回执与当前工单记录核对
 scripts/summary.sh        获授权的阶段摘要写回与核对

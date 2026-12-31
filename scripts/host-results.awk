@@ -90,7 +90,7 @@ function commandSlot(i,    d,s,p,e,pr,er,why,rc,verdict,action,fields) {
         # Raw write and audit return codes are observations, not final codes.
         fields=" result=" e[12] " exit_code=" e[13] \
             " write_exit_code=" (primaryWrite(action) ? e[14] : "na") \
-            " verification=" (action~/^(guard|integration\.pr-(list|view))$/ ? "na" : e[15]) \
+            " verification=" (action~/^(guard|issue\.get\.strict|integration\.pr-(list|view))$/ ? "na" : e[15]) \
             " audit_exit_code=" (claimWrite(action) ? e[16] : "na") \
             " audit_verification=" (claimWrite(action) ? e[17] : "na") \
             " claim_ref_state=" (claimWrite(action) ? e[18] : "na")

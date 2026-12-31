@@ -26,7 +26,10 @@
 2. 业务调用格式为 `bash scripts/host.sh call "$dir" "$ctx" [--capture] ENTRY --role ROLE …`，替换 ENTRY 和实际角色。常规用 `standard` 经 `run.sh` 发 v2。接入现有直调时，`inherited` 为带上下文的 `git-ops.sh`，也发 v2，`direct` 为无上下文直调，发 v1。建议显式传 `guard` 的票号，避免 v1 终态缺票号。每次只选一种入口，禁止为比较而重发业务写入。
 3. 启动前登记序号、预期绑定和采集意图。省略 `--capture` 仍登记派发，加入该参数才由宿主独占本次 fd 3。业务标准流和退出码沿用原命令。对话渲染仍用 `bash scripts/run.sh --context "$ctx" render NODE BODY`，不计为业务调用。认领回执仍走[私有 fd 4](#claim-receipts)。缺事件时先核对是否支持该动作及本次捕获状态，不能由空输出推断业务结果。
 4. 核实挂起记录、远端、认领和范围后，以 `next=$(bash scripts/host.sh resume "$dir" 42 "$ctx")` 恢复。仅成功时以 `ctx=$next` 替换绑定，节点从 1 开始，保留原目录及前序。若错仓、错票、错任务、旧句柄或目录冲突，暂停核对原始配对。无法恢复时保留现场，新任务另建目录，不拼接历史、不重放。
-5. 待调用结束后以 `bash scripts/host.sh snapshot "$dir"` 向标准输出导出单任务跨运行的[脱敏快照](window-metrics.md#host-report)。仅导出受限字段，不含原始流、参数正文、身份、凭据、路径、仓库校验值或认领回执。不会自动上传。目录和导出文件均须私下保管。停用登记时移除宿主前缀，改用普通 `run.sh --context "$ctx"`，保持 `ILOOP_EVENTS_FD` 未设置。已有记录留在原处，此后未登记的调用不计入报告。
+5. 含 #131 的版本为新任务在派发锁内另记总数，包含停采、未支持及未知动作。需要核对整次任务时，待所有调用结束，用当前句柄执行 `bash scripts/host.sh seal "$dir" "$ctx"`，把标准输出单独存入新的私有文件。收尾成功后只能再次读取同一收尾记录和快照，不能再 `call` 或 `resume`。暂停或换角色时不要收尾。
+6. 用 `bash scripts/host.sh snapshot "$dir"` 导出跨运行的[脱敏快照](window-metrics.md#host-report)。快照和收尾记录都只输出受限字段，不含原始流、参数正文、身份、凭据、路径、仓库校验值或认领回执。不会自动上传。按[整任务核对与清理](window-metrics.md#host-seal)私下保管及复算。停用登记时移除宿主前缀，保持 `ILOOP_EVENTS_FD` 未设置。此后未登记的调用不计入报告。
+
+**收尾失败时**　检查当前目录和句柄是否配对，是否仍有在途调用、缺少结束记录或计数不符。在途调用结束后可重新取收尾记录。中断且有结束记录的调用也占一槽。旧任务可继续调用和恢复，不能追补独立总数。无法核实时保留现场，仅查看局部快照，勿从表头抄录总数或重发业务命令。
 
 **可选的单调计时**　含 #124 的宿主仅在 `--capture --timing` 同时出现时取样。先探测 PATH 中的 python3 或 python，跳过 WindowsApps 启动别名。所选解释器需为 Python 3.10+ 且系统提供不可调、分辨率不粗于 1 ms 的单调时钟。缺少能力时保留原命令与终态，不自动安装。只执行一次业务调用，不为补测重放写操作。
 
@@ -40,6 +43,7 @@
 
 | 动作 | 核验与 checkpoint |
 |---|---|
+| `issue.get.strict` | 含 #131 的版本仅对顶层 `issue get N --strict` 发一条 v2 终态。`read` 表示正文与评论命令均成功，`query-failed` 表示读取失败。事件不含内容，成功也不保证分页完整。内部读取不另发，普通读取、历史 `issue.get` 和 v1 直调不适用 |
 | `issue.status` / `issue.priority` | target 为规范阶段、p0–p3 或 `none`。核验通过时 observed 与目标相同。实读不符报告可识别的单值、`none` 或 `conflict`。清理后添加失败与写后无法回读均不确认最终值 |
 | `issue.claim.get` / `issue.claim.claim` / `issue.claim.release` | `observed` 与 `verification` 仅核对占用标签。重复认领 `already-claimed`，已无标签时释放为 `unchanged`。独立检查[审计和回执](#claim-receipts)，内部评论不另发事件 |
 | `issue.retry.get` / `issue.retry.incr` / `issue.retry.reset` | 成功读取为 `read`，写后确认目标为 `incremented` 或 `cleared`。历史记录中的 `returned` 只能说明命令返回。见[重试核验与恢复](#retry-recovery) |

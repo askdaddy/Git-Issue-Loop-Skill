@@ -5,7 +5,7 @@ export LC_ALL=C
 here="$(cd "$(dirname "$0")" && pwd)"
 usage() {
   echo 'usage: metrics.sh select HOST/OWNER/REPO ISSUE... | report HOST/OWNER/REPO FROM TO ASOF < snapshot' >&2
-  echo '       metrics.sh host-report FROM TO ASOF < host-snapshot' >&2
+  echo '       metrics.sh host-report FROM TO ASOF [--seal FILE] < host-snapshot' >&2
   echo '       metrics.sh timeline HOST/OWNER/REPO ISSUE...' >&2
   exit 2
 }
@@ -50,9 +50,15 @@ case "${1:-}" in
     done
     ;;
   report|host-report)
+    seal=""
     reader=(-f "$here/event-schema.awk" -f "$here/metrics-timing.awk")
     if [[ "$1" == host-report ]]; then
-      [[ $# == 4 ]] || usage
+      if [[ $# == 6 && "$5" == --seal && -n "$6" ]]; then
+        seal="$6"
+        [[ -f "$seal" && ! -L "$seal" && -r "$seal" ]] || seal=""
+      else
+        [[ $# == 4 ]] || usage
+      fi
       repo=""
       shift
       reader+=(-f "$here/host-results.awk" -f "$here/metrics-host.awk")
@@ -61,7 +67,7 @@ case "${1:-}" in
       shift 2
     fi
     # Pass arguments as data, never awk source, file names or escape-bearing -v values.
-    result="$(REPO="$repo" START="$1" STOP="$2" ASOF="$3" \
+    result="$(REPO="$repo" START="$1" STOP="$2" ASOF="$3" HOST_SEAL="$seal" \
       awk "${reader[@]}" -f "$here/metrics.awk" -f "$here/metrics-timeline.awk" \
         -f "$here/metrics-facts.awk" -f "$here/metrics-events.awk")" || exit 2
     printf '%s\n' "$result" | sort

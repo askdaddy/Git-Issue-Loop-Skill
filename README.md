@@ -192,6 +192,36 @@ Keep the directory and current handle together across shells and roles. Verify r
 
 In builds with #124, replace `--capture` above with `--capture --timing` and use `snapshot "$dir" --timing` to see [elapsed milliseconds](references/window-metrics.md#command-timing). The optional probe uses an existing Python 3.10+ monotonic clock. It includes startup and capture overhead. Missing timings remain unknown. Omit the snapshot flag for legacy readers.
 
+### Verify a complete task
+
+With #131, a new task can keep an independent final dispatch count. Run this Bash example from the source root. It uses temporary local storage and a single guard check, with no platform access or upload. Only seal a task once all calls have ended. Sealing prevents further calls and resumes.
+
+```bash
+private=$(mktemp -d "${TMPDIR:-/tmp}/iloop.XXXXXXXX") && (
+  set -euo pipefail
+  umask 077
+  unset ILOOP_RUN_ID ILOOP_CONTEXT ILOOP_EVENTS_FD
+  scripts="$PWD/scripts"
+  dir="$private/task"
+  git init -q -b riper/42 "$private/repo"
+  cd "$private/repo"
+  from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ctx=$(bash "$scripts/host.sh" start "$dir" 42)
+  bash "$scripts/host.sh" call "$dir" "$ctx" --capture standard --role reviewer guard reviewer 42
+  set -C
+  bash "$scripts/host.sh" seal "$dir" "$ctx" > "$private/seal"
+  bash "$scripts/host.sh" snapshot "$dir" > "$private/host.txt"
+  sleep 1
+  to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  printf '%s %s %s\n' "$from" "$to" "$to" > "$private/window"
+  bash "$scripts/metrics.sh" host-report "$from" "$to" "$to" --seal "$private/seal" < "$private/host.txt"
+)
+```
+
+Expect `05 completeness state=complete` and `rates=task`. On `06 action guard`, all six counts from `registered` to `attributed` are 1. A missing seal leaves task completeness unknown. Even a complete count covers only enrolled calls. Keep `seal` separately from `host.txt` and preserve `window`. See [offline replay and cleanup](references/window-metrics.md#host-seal) before removing the temporary directory.
+
+On an authorized real task, a top-level v2 `issue get 42 --strict` with capture enabled produces one `issue.get.strict` terminal on success or failure. The terminal omits the issue and comment text. Ordinary and historical `issue.get` calls remain excluded.
+
 ### Locate a failed command
 
 In builds with #130, `--capture` keeps a restricted projection of command results. Export it with `snapshot "$dir" --results`, optionally alongside `--timing`. Run this Bash example from the source root. It checks issue 7 on a temporary repository’s `riper/8` branch. Expect a branch mismatch and exit code 1. The second report reads the legacy format without repeating the call.
@@ -457,7 +487,7 @@ scripts/git-ops.sh       Platform routing, Issue operations, and safeguards
 scripts/check-update.sh  Compares the installed Skill against the highest stable tag
 scripts/feedback.sh      Offline drafts and the global correction-only feedback queue
 scripts/metrics.sh       Read-only evidence selection and offline window metrics
-scripts/host.sh          Optional per-task dispatch records and snapshot export
+scripts/host.sh          Optional per-task dispatch records, sealing and snapshot export
 scripts/run.sh           Task binding, local summary rendering and event replay
 scripts/claim-receipt.sh Task-scoped claim receipt verification
 scripts/summary.sh       Comment reconciliation for authorized summaries

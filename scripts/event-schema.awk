@@ -2,7 +2,7 @@
 function token(x,p) { return length(x)==34 && substr(x,1,2)==p "-" && substr(x,3) ~ /^[0-9a-f]+$/ }
 function supported(v,a) {
     if (a ~ /^(guard|issue\.(comment|priority|status))$/) return 1
-    return v=="v2" && (a ~ /^issue\.(close|summary|claim\.(claim|get|release)|retry\.(get|incr|reset))$/ ||
+    return v=="v2" && (a ~ /^issue\.(close|summary|get\.strict|claim\.(claim|get|release)|retry\.(get|incr|reset))$/ ||
                        a ~ /^integration\.(push|pr-list|pr-create|pr-view)$/)
 }
 # A new or misspelled action is not evidence of a known exclusion.
