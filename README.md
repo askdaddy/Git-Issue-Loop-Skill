@@ -233,6 +233,8 @@ Expect `first-pass` and `rework` of 1/2 each. Ticket 3 remains unknown. `unknown
 
 For authorized real reads, run `bash /path/to/iloop/scripts/metrics.sh select example.org/team/project 1 2` in the target checkout. Replace the path, origin and issue numbers. Save stdout explicitly, inspect the numeric references with `issue get N --strict`, and add dated facts before marking QA history complete. Keep the `history` header. Use the same `report` arguments with `< snapshot.txt` to recalculate offline. See [input fields, denominators and comparison](references/window-metrics.md).
 
+In builds with #123, use `metrics.sh timeline HOST/OWNER/REPO N` for an authorized, read-only history of one or more issues. Check the delivery evidence for each closure, including after a reopen. Net stage time requires a complete record of waits and blocks. Try the [offline example and review steps](references/window-metrics.md#timeline) without platform access.
+
 ## Coordinate a claim
 
 The current source uses a fresh anonymous ID for each claim. The platform still shows its own author. Check `issue claim 42 get` for occupancy. Skip claimed issues and leave disputed or stale claims for human review.

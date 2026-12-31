@@ -127,7 +127,7 @@ Issue Driven 用工单追溯研发过程，SDD 冻结可观察的交付结果，
 - **Issue 来源标记**：经 `git-ops.sh issue create` 创建的 Issue，正文末尾自动追加**可见**来源标记（Skill 仓库 URL、版本、短 SHA、角色、入口、UTC 时间）；无需手工写入。标记是来源说明，不是身份认证；缺失不改变 intake、阶段保护或权限判定。
 - **降级落盘位置**：`docs/issues/<N>/`（intake.md / spec.md / design.md / plan.md / verify-report.md），基于 `templates/` 填充，仅当远程 Issue 不可用时使用；用户显性指定时以用户为准。
 - **测试脚本位置**：QA 的黑盒测试脚本默认落 `test/`；用户显性指定时以用户为准。
-- **平台操作**：Issue / PR / Release 经 `scripts/git-ops.sh` 执行，禁止直接调用 `gh` / `glab` / `tea`。加载角色后的操作必须携带 `--role <当前角色>`；无角色入口仅可执行自检、标签初始化与分发所需只读命令，独立文档盘点可按需只读 `issue list` 和 `issue get <N> --strict`。不为通过权限检查伪造角色。本地 Git 读写与经授权的 tag 操作按对应阶段执行。脚本按 §1.1 权限矩阵与 §1.2 标签体系硬性校验。子命令清单：`issue list|get|comment|create|close|reopen|priority|status|retry|claim|label`、`labels init`、`guard <role> [N]`、`workspace status|start|finish`、`smoke read`、`smoke sandbox check|list|create|delete`、`smoke require-origin`、`integration push|pr-list|pr-view|pr-create|release-view|release-create`、`platform`、`doctor`。
+- **平台操作**：Issue / PR / Release 经 `scripts/git-ops.sh` 执行，禁止直接调用 `gh` / `glab` / `tea`。加载角色后的操作必须携带 `--role <当前角色>`；无角色入口仅可执行自检、标签初始化与分发所需只读命令，独立文档盘点可按需只读 `issue list` 和 `issue get <N> --strict`。不为通过权限检查伪造角色。本地 Git 读写与经授权的 tag 操作按对应阶段执行。脚本按 §1.1 权限矩阵与 §1.2 标签体系硬性校验。子命令清单：`issue list|get|evidence|timeline|comment|create|close|reopen|priority|status|retry|claim|label`、`labels init`、`guard <role> [N]`、`workspace status|start|finish`、`smoke read`、`smoke sandbox check|list|create|delete`、`smoke require-origin`、`integration push|pr-list|pr-view|pr-create|release-view|release-create`、`platform`、`doctor`。
 - **工作区隔离（并行会话必须遵守）**：一 Issue 一 worktree 一分支。开工前先 `./scripts/git-ops.sh workspace start <N>`，脚本会在**仓库外** `../.iloop-worktrees/<repo>/<N>` 建 worktree 并挂 `riper/<N>` 分支。基分支恒为 `origin/<默认分支>`，**不基于本地分支**——本地分支可能带着别的会话尚未推送的提交。已经在 linked worktree 内时**不嵌套创建**，只把当前工作区规范化到 `riper/<N>`（detached HEAD 就地挂分支并保留原提交）。收尾用 `workspace finish <N>`（仅当工作区干净且已合并进 `origin/<默认分支>`，否则拒绝清理）；推送 / PR 属集成阶段，见 references/integration.md；默认不自动合并。
 - **冒烟必须固定 origin（环境级）**：任何对真实平台执行写操作的冒烟，必须先 `smoke require-origin <fixture> <沙箱>`；该守卫的 origin 不匹配即失败，**不得回退到真实仓库**（#87 事故：fixture 临时目录被清理后 origin 回退，诊断命令改掉了真实 Issue）。只验证读取时在已有仓库运行 `smoke read [N]`，无需初始化标签。写冒烟须另获授权，按[冒烟沙箱](references/cli-setup.md#冒烟沙箱)检查清理条件，分别确认创建和删除。
 - **认领互斥（并行会话必须遵守）**：`workspace start <N>` 成功（先过同机 `riper/<N>` 分支快失败这道硬闸）后，按 $1.2(4) 接好私有通道，再用 `issue claim <N> claim` 写远端认领信号（`riper-claimed` 标签 + 审计评论），使其他会话的自动挑选跳过本 Issue；若 `claim` 报告"已被认领"则**不抢占**，停下交回用户。释放在闭环终态执行（见 §3.7）。认领是尽力而为信号、非硬锁（详见 §1.2(4)）。
@@ -547,7 +547,7 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 
 ## 3.9 运行时输出与阶段摘要（可选观测）
 
-用户明确要求按窗口复算时依照[统计说明](references/window-metrics.md)，从已授权快照运行 `bash scripts/metrics.sh report`。只有明确指定仓库和工单并允许读取才使用 `select`。单独统计不触发选票、认领、初始化、发评论或采集。分开历史与模拟，信息不足标未知，报告各指标的分母、证据定位与排除原因。
+用户明确要求按窗口复算时依照[统计说明](references/window-metrics.md)，从已授权快照运行 `bash scripts/metrics.sh report`。只有明确指定仓库和工单并允许读取才使用 `select` 或含 #123 的 `timeline`。按[工单时间线](references/window-metrics.md#timeline)逐次复核关闭时的交付依据，轨迹不全时将阶段净时长标为未知。单独统计不触发选票、认领、初始化、发评论或事件采集。分开历史与模拟，信息不足标未知，报告各指标的分母、证据定位与排除原因。
 
 标准入口 `scripts/run.sh` 与 `git-ops.sh` 同目录。脚本路径以 Skill 根为准，工作目录保持目标项目。宿主必须为每轮独立保存上下文和下一节点序号。含 #122 的源码在 Git 仓库默认生成带仓库校验的 v3 句柄，事件仍为 v2。旧 v2 句柄无法证明仓库归属。
 

@@ -1,6 +1,6 @@
 # 按时间窗口复算 iloop 指标
 
-适用于含 #115 的源码。旧版 v0.6.24 没有本入口。工具沿用 Bash、awk 和 sort。`select` 仅在指定仓库里读取指定工单，`report` 只读标准输入，输出到标准输出。两者都不自动保存历史。先跑 [中文样例](../README_CN.md#按窗口复算)或 [English example](../README.md#recalculate-a-reporting-window)。含 #122 的独立派发记录使用[单任务报告](#host-report)，无需读取平台。
+适用于含 #115 的源码。旧版 v0.6.24 没有本入口。工具沿用 Bash、awk 和 sort。`select` 仅在指定仓库里读取指定工单，`report` 只读标准输入，输出到标准输出。两者都不自动保存历史。先跑 [中文样例](../README_CN.md#按窗口复算)或 [English example](../README.md#recalculate-a-reporting-window)。含 #122 的独立派发记录使用[单任务报告](#host-report)。含 #123 的源码可按[工单时间线](#timeline)核对每次关闭和阶段耗时。
 
 ## 1. 获取可追溯的样本
 
@@ -42,11 +42,82 @@ bash /path/to/iloop/scripts/metrics.sh report example.org/team/project \
   2026-12-01T10:00:00Z 2026-12-01T10:30:00Z 2026-12-01T10:40:00Z < /private/sample.txt
 ```
 
-窗口是左闭右开区间，统一按 UTC 计算，截止点含本秒且不得早于窗口终点。保留窗口外判断首次、复审或跨窗所需的证据。报告按行首排序，`00–04` 是范围与汇总，`10–11` 定位工单与证据，`20–24` 解释每项判定和区间，`30–31` 用于事件对账。区间数字端点是 UTC Unix 秒。
+窗口是左闭右开区间，统一按 UTC 计算，截止点含本秒且不得早于窗口终点。保留窗口外判断首次、复审或跨窗所需的证据。报告按行首排序，`00–04` 是范围与汇总，`10–11` 定位工单与证据，`12–15` 追溯时间线，`20–24` 解释每项判定和区间，`30–31` 用于事件对账。区间数字端点是 UTC Unix 秒。
 
 - `first-pass` 以首份正式 QA 报告入窗的票为群体，首过票数除以首轮可判定的票数。`rework` 以同一群体中返工与否可判定的票为分母，至少一轮已确认退回重做的票为分子，另列已确认轮数。首轮混有待验与明确失败按失败。只有无法验证的首轮单列。复审不改变首轮。仅报告 FAIL 而返工轨迹不明时 REWORK 必须填 `?`。
 - 阶段按闭合实例裁剪至窗口，先合并同票重叠区间。阻塞优先于等待。`-net` 仅扣除已核实的等待和阻塞并集。等待及阻塞的有效数是合并后的段数，未知和排除数按不能合并的输入段计。认领按同票唯一匿名号配对，缺键的端点逐条保留。未结束或晚于截止才结束不补时。均值以对应的有效段数为分母。这些时间不代表人工工时。
 - `enter` 和 `close` 按机会发生时间分条计算。`yes` 为符合，`no` 为有确证的偏差。两者之和是可判定分母。未知与不适用单列，若没有可判定机会则不显示比例。不要混合两条规则计算个人得分。
+
+<a id="timeline"></a>
+### 3.1 按工单时间线复核关闭与阶段耗时
+
+含 #123 的 `timeline` 在快照 v1 中增加带来源的事件。旧快照仍用原命令复算。早期版本不能读取新增行。保留原件，在副本中补充人工核对结果。
+
+**先离线试算**。在 Skill 根目录运行，无需账号或网络。合成样例假设已分别查明两次关闭的最早有效交付记录，并核实全部等待和阻塞。
+
+```bash
+bash scripts/metrics.sh report github.com/example/project \
+  2026-12-01T10:00:00Z 2026-12-01T10:30:00Z 2026-12-01T10:40:00Z <<'DATA'
+snapshot v1 github.com/example/project sample fixture
+ticket 42 partial
+stream 42 gh 1 2026-12-01T10:45:00Z complete ok
+point 42 gh 101 2026-12-01T10:00:00Z add execute
+point 42 gh 102 2026-12-01T10:06:00Z note -
+point 42 gh 103 2026-12-01T10:10:00Z drop execute
+point 42 gh 104 2026-12-01T10:11:00Z add blocked
+point 42 gh 105 2026-12-01T10:16:00Z note -
+point 42 gh 106 2026-12-01T10:21:00Z drop blocked
+point 42 gh 107 2026-12-01T10:22:00Z note 7
+point 42 gh 108 2026-12-01T10:23:00Z close -
+point 42 gh 109 2026-12-01T10:24:00Z reopen -
+point 42 gh 110 2026-12-01T10:25:00Z close -
+point 42 gh 111 2026-12-01T10:26:00Z note 8
+basis 42 108 107 7
+basis 42 110 111 8
+pause 42 102 105
+trail 42 full
+DATA
+```
+
+- 查 `14 closure`。关闭 108 前已有评论 107 的依据，判 `yes`。重开 109 后，关闭 110 早于评论 111，判 `no`，合计 1/2。去掉第二条 `basis` 再算，110 应为未知，可判定的只有 108。
+- `execute` 跨度 600 秒，扣除其中 240 秒等待，净 360 秒。全窗等待 300 秒，阻塞 600 秒，重叠的 300 秒只算阻塞。去掉 `trail` 再算，跨度仍可见，净值未知。`ticket 42 partial` 表示正式 QA 历史尚未查全。
+- 把 `complete ok` 换成 `partial page` 模拟缺页。两次关闭都应显示 `unknown incomplete-source`，汇总为 `unknown:no-decidable-sample`，阶段净值也未知。
+
+**获准后读取真实工单**。在目标仓库内把路径、唯一 origin 对应的仓库标识、一个或多个正整数票号换成实际值。输出选用仓库外私有目录中的新文件。保留 `history` 头，按第 3 节替换仓库、窗口和输入文件后离线复算。
+
+```bash
+(umask 077 && set -C &&
+  bash /path/to/iloop/scripts/metrics.sh timeline example.org/team/project 42 > /private/timeline.txt)
+```
+
+经 `git-ops.sh` 路由到已授权的官方 CLI。全部请求使用 GET，先读指定票的元数据，核对同仓、类型与编号后分页读取下表来源。不会初始化、认领、修复或写入平台。
+
+|平台与来源|读取范围与限制|
+|---|---|
+|GitHub · `gh`|用 `gh api` 读取 `timeline` 的标签变更、关闭、重开、评论和同仓 PR 引用|
+|GitLab · `gl-state`、`gl-label`、`gl-note`、`gl-mr`|用 `glab api` 分读 `resource_state_events`、`resource_label_events`、`notes`、`related_merge_requests`。首次打开不算重开。关联 MR 的创建时间只能定位候选|
+|Gitea / Forgejo · `tea`|用 `tea api` 读取 `timeline`，按部署可用字段识别标签、关闭、重开、评论和 PR 引用。此路径使用本地已有的可选 `jq`，缺失时降级，不自动安装。gh、glab 使用各自内置的 `--jq`|
+
+**先查来源，再查事件**。票号 N、事件或评论 ID、PR/MR 编号均为正整数。平台时刻与脚本观察时刻分列，均为 UTC 整秒，格式为 `YYYY-MM-DDTHH:MM:SSZ`。允许事后读取旧记录。晚于截止的事件标为 `after-cutoff`，晚于本来源观察时刻的事件须回查时钟和快照。
+
+|新增行|用途|
+|---|---|
+|`stream N SOURCE PAGES OBSERVED STATUS REASON`|来源、成功读取页数、脚本观察时间、完整度和原因。页数包括为确认结束而读取的空页，首页失败为 0。逐流检查 `complete ok`、`partial` 或 `missing`|
+|`point N SOURCE ID UTC KIND VALUE`|按票、来源和稳定 ID 去重。同键异文须回查。标签 `add/drop` 的值为 research、innovation、plan、execute、review、blocked 或 verified。`close/reopen` 的值为 `-`|
+|`point` 的评论及引用|`note` 为未编辑评论，`edited` 为已编辑或无法确认。值为 `-` 或从同仓完整链接识别的唯一 PR/MR 号。评论时间仅表示发表时刻。GitLab 的 `system -` 只定位系统记录。`pr` 的值为关联编号|
+|`candidate N SOURCE PR`|只有候选编号，缺少可用的事件定位或唯一关联。不得推断交付时间|
+
+**逐票人工复核**。仅在获准范围内用 `issue get N --strict` 和 `integration pr-view PR编号` 回查，遵循[交付证据与关联](integration.md#delivery-checks)。按真实角色调用包装器。不要把原始详情、身份、路径、凭据或回执写入快照或报告。快照仍含仓库标识和数字定位，限制访问。
+
+1. 每次关闭单独核对同票、本轮、未编辑的最早有效交付评论，确认当时的仓库、PR/MR、base、head 和验收提交，排除更早依据后才追加 `basis N 关闭ID 评论ID PR号`。编号须与 `note` 一致。若评论以可验证证据确认已进上游，`note` 值为 `-`，末列改填 `upstream`。只有提及、创建或后续合并时不填。缺必要来源、同秒无法排序或跨重开沿用旧依据均保留未知。没有可判定机会时不报比例。
+2. 用标签增删定位阶段和阻塞。`verified` 仅作记录。若另一阶段在本阶段内开始但尚未结束，仍按阶段重叠处理。手工核对暂停与恢复的唯一对应关系，追加 `pause N 暂停评论ID 恢复评论ID`。使用未编辑的评论，跨运行另核实前序关系。单端缺失填 `?`，两端均缺时不造行。截止后才开始的暂停不参与本次计算。截止前已暂停、截止后才恢复时，受影响的阶段净值未知。查全等待与阻塞后才写 `trail N full`。缺结束或轨迹冲突不能补零。评论间隔不能估算人工工时。
+3. 同票不要混用第 2 节的 `phase`、`block`、`wait`、`close`。正式 QA 轮次与返工仍按原规则补 `review`，核实后才把 `ticket` 改为 `complete`。认领可从同仓同票的 `select` 快照取 `claim/release` 行，仅按唯一匿名号配对。
+
+**缺失排查**。命令失败先检查参数与 origin，丢弃失败输出。`ticket N missing` 先检查目标是否为工单、权限及 CLI 能力。
+
+- 查 `12 stream` 页数和原因。`unavailable` 查来源支持和访问权限，`page` 查跳页、重复页、跨页事件 ID 重叠、中断或超过每个来源 1000 页的限制。即使总条数吻合，翻页时排序变化仍可能造成遗漏。`field` 查必要字段。报告中的 `missing absent` 表示快照缺少该来源行。任一来源不全时，关票顺序与阶段净值均保留未知。
+- 按 `14 closure` 的依据和关联编号、`15 span` 的端点回查 `13 point`。有冲突时查看 `15 label` 或 `15 pause`。`overlap` 表示已发现阶段重叠。`possible-overlap` 表示另一阶段只有更早的开始或更晚的结束，无法排除重叠。此时保留已测得的阶段跨度，净值未知。首尾相接的阶段互不重叠。
+- `13 candidate` 只能帮助定位。不能把读失败当成空历史，也不能用当前标签或最终合并状态回填。
 
 ## 4. 可选的事件对账
 

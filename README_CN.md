@@ -144,6 +144,8 @@ DATA
 
 真实取证须在目标仓库内将 `bash /path/to/iloop/scripts/metrics.sh select example.org/team/project 1 2` 换为实际路径、origin 和获准读取的票号。显式保存输出，用 `issue get N --strict` 核对数字定位，补记事实与时间后再确认 QA 历史是否完整。保留 `history` 来源。用上例的 `report` 参数和 `< snapshot.txt` 离线复算。见[输入字段、分母和差异核对](references/window-metrics.md)。
 
+含 #123 的源码可用 `metrics.sh timeline HOST/OWNER/REPO N` 只读获取一张或多张获准工单的历史。每次关闭都要复核交付依据，重开后再关也要单独核对。等待和阻塞轨迹完整才能计算阶段净时长。先试[离线样例与复核步骤](references/window-metrics.md#timeline)，无需访问平台。
+
 ## 认领、交接和释放
 
 当前源码为每次认领单独生成匿名编号。平台仍显示其自身的作者信息。用 `issue claim 42 get` 核对占用，已认领的工单应跳过。陈旧或有争议的认领交人工判断。

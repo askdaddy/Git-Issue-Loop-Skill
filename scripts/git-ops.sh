@@ -96,6 +96,7 @@ Commands:
   git-ops.sh issue list [--state open|closed|all] [--status <riper-*>] [--priority <p0|p1|p2|p3>]
       按优先级 p0→p3 排序。glab 用结构化列表筛选，旧版缺少该能力时提示降级，请用 issue get <N> --strict 补查。
   git-ops.sh issue evidence <num>                只读取证，输出脱敏评论索引供窗口统计复核
+  git-ops.sh issue timeline <num> <host/owner/repo>  只读提取工单时间线，按来源标记缺口
   git-ops.sh issue get <num> [--strict]            获取正文与评论；strict 时任一读取失败即停止
   git-ops.sh issue summary <num> <node> "<content>" [--recover]  在 run.sh 上下文中核对阶段摘要
   git-ops.sh issue comment <num> "<content>"       给 Issue 添加评论
@@ -3528,6 +3529,18 @@ main() {
         get)
           [[ $# -eq 1 || ( $# -eq 2 && "$2" == "--strict" ) ]] || usage
           cmd_issue_get "$@"
+          ;;
+        timeline)
+          [[ $# == 2 && "$1" =~ ^[1-9][0-9]*$ ]] || usage
+          local target rows
+          [[ "$(git remote 2>/dev/null)" == origin ]] && target="$(write_repo 2>/dev/null)" &&
+            [[ "$target" == "$2" ]] || { log_error '无法确认时间线仓库。'; return 1; }
+          source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/timeline.sh"
+          if ! rows="$(timeline_read "$1" "$target" </dev/null 2>/dev/null)" || [[ -z "$rows" ]]; then
+            log_error '无法确认时间线目标或读取能力。'
+            return 1
+          fi
+          printf '%s\n' "$rows"
           ;;
         evidence)
           [[ $# == 1 && "$1" =~ ^[1-9][0-9]*$ ]] || usage
