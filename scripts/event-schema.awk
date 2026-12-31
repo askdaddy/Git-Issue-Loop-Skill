@@ -12,6 +12,11 @@ function knownAction(a) {
            a ~ /^integration\.(local|release-view|release-create)$/ ||
            a ~ /^smoke\.(read|sandbox|require-origin)$/
 }
+function verifiedValue(x) { return x~/^(confirmed|mismatch|unknown)$/ }
+function claimWrite(a) { return a=="issue.claim.claim" || a=="issue.claim.release" }
+function primaryWrite(a) {
+    return claimWrite(a) || a~/^(issue\.(close|comment)|integration\.(push|pr-create))$/
+}
 # Accept only the emitter's flat, fixed-order NDJSON. Reordered JSON, extra
 # fields or ill-typed terminal records cannot provide evidence of coverage.
 function decode(raw,    cols,n,i,fields,label,z,keys,v) {
@@ -33,8 +38,7 @@ function decode(raw,    cols,n,i,fields,label,z,keys,v) {
         gsub(/"/,"",z)
         ev[fields[i]]=z
     }
-    if (n==25 && (ev["action"]!~/^(issue\.(close|comment|claim\.(claim|release))|integration\.(push|pr-create))$/ ||
-        ev["audit_verification"]!~/^(confirmed|mismatch|unknown)$/ ||
+    if (n==25 && (!primaryWrite(ev["action"]) || !verifiedValue(ev["audit_verification"]) ||
         ev["claim_ref_state"]!~/^(available|withheld|matched|unknown)$/)) return 0
     return ev["schema"]=="iloop.runtime." v && ev["result"]~/^(success|failed|partial|denied)$/ &&
            ev["role"]~/^(planner|developer|reviewer|unknown)$/ && token(ev["event_id"],"e") &&

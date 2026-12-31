@@ -8,7 +8,7 @@ original_mask="$(umask)"
 umask 077
 
 usage() {
-  echo 'host.sh start DIR ISSUE | resume DIR ISSUE CONTEXT | snapshot DIR [--timing]' >&2
+  echo 'host.sh start DIR ISSUE | resume DIR ISSUE CONTEXT | snapshot DIR [--timing] [--results]' >&2
   echo 'host.sh call DIR CONTEXT [--capture] [--timing] standard|direct|inherited --role ROLE COMMAND ...' >&2
   exit 2
 }
@@ -103,7 +103,8 @@ classify() {
 }
 
 filter_records() {
-  LC_ALL=C awk -v capture_slot="${1:-}" -f "$here/event-schema.awk" -f "$here/host-records.awk"
+  LC_ALL=C awk -v capture_slot="${1:-}" -v capture_scope="${scope:-}" -v capture_task="${task:-}" \
+    -f "$here/event-schema.awk" -f "$here/host-results.awk" -f "$here/host-records.awk"
 }
 snapshot() {
   local slot path file
@@ -189,18 +190,48 @@ export_times() {
   done
 }
 
+result_filter() {
+  LC_ALL=C awk -v result_export="$1" -v result_slot="$2" \
+    -f "$here/event-schema.awk" -f "$here/host-results.awk"
+}
+
+export_results() {
+  local path key kind row
+  printf 'results v1\n'
+  for path in "$dir"/[1-9]*/{process,outcome}; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    kind="${path##*/}"
+    key="${path%/*}"; key="${key##*/}"
+    [[ "$key" =~ ^[1-9][0-9]*$ ]] || continue
+    if [[ -f "$path" && ! -L "$path" ]] &&
+       row="$(result_filter "$kind" "$key" 2>/dev/null < "$path")"; then
+      printf '%s\n' "$row"
+    else
+      printf '%s %s invalid\n' "$kind" "$key"
+    fi
+  done
+}
+
+results=off
 timing=off
 [[ $# -ge 2 && -n "$2" ]] || usage
 mode="$1"; dir="$2"; shift 2
 case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
 case "$mode" in
   snapshot)
-    if [[ "${1:-}" == --timing ]]; then timing=on; shift; fi
-    [[ $# == 0 ]] || usage
+    while (( $# )); do
+      case "$1" in
+        --timing) [[ "$timing" == off ]] || usage; timing=on ;;
+        --results) [[ "$results" == off ]] || usage; results=on ;;
+        *) usage ;;
+      esac
+      shift
+    done
     # Treat even our own files as untrusted. Never stream a partial export.
     result="$(snapshot | filter_records)" || exit 2
     printf '%s\n' "$result"
     if [[ "$timing" == on ]]; then export_times; fi
+    if [[ "$results" == on ]]; then export_results; fi
     exit ;;
   start|resume)
     [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || usage
@@ -266,10 +297,21 @@ interrupted() {
   finish interrupted "$channel"
   exit "$1"
 }
+save_result() {
+  (set -C; [[ ! -e "$slot/$1" && ! -L "$slot/$1" ]] &&
+    printf '%s\n' "$2" > "$slot/$1") 2>/dev/null || :
+}
 receive() {
   # An early parser failure must not close the pipe under the writer.
-  if (set -C; filter_records "$n" > "$slot/.receipt") &&
+  local rows
+  # Only the two validated projections can reach shell memory. Keep the
+  # original receipt independent of errors writing the optional observation.
+  if rows="$(filter_records "$n")" &&
+     (set -C; printf '%s' "${rows%%$'\n'*}${rows:+$'\n'}" > "$slot/.receipt") &&
      mv "$slot/.receipt" "$slot/receipt"; then
+    if [[ "$rows" == *$'\n'* ]]; then
+      save_result outcome "${rows#*$'\n'}"
+    fi
     return 0
   fi
   cat >/dev/null
@@ -309,6 +351,13 @@ else
   rc=$?
 fi
 if [[ "$timing" == on ]]; then record_time 2>/dev/null || :; fi
+if [[ "$capture" == on && "$version" == v2 && "$action" != unknown ]]; then
+  # Check the shared action table even when no terminal was captured.
+  row="process $n v1 $scope $task $issue $action $role $_ILOOP_CTX_RUN $_ILOOP_CTX_PREV $rc"
+  if result_filter process "$n" 3>&- 4>&- >/dev/null 2>&1 <<< "$row"; then
+    save_result process "$row"
+  fi
+fi
 if ((rc > 128)); then
   finish interrupted "$channel"
 else
