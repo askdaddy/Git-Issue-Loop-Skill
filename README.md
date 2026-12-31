@@ -190,6 +190,8 @@ Expect `entry 2/4`, `enabled 3/4`, `delivery 3/3` and `attribution 2/2`. Only `s
 
 Keep the directory and current handle together across shells and roles. Verify real pauses before resuming. Give parallel tasks separate directories. To stop recording, return to the plain entry above with capture disabled. These results cover only the enrolled task. See [host setup and recovery](references/runtime-output.md#host-dispatch) and [snapshot and denominators](references/window-metrics.md#host-report).
 
+In builds with #124, replace `--capture` above with `--capture --timing` and use `snapshot "$dir" --timing` to see [elapsed milliseconds](references/window-metrics.md#command-timing). The optional probe uses an existing Python 3.10+ monotonic clock. It includes startup and capture overhead. Missing timings remain unknown. Omit the snapshot flag for legacy readers.
+
 ## Reconcile a write
 
 In builds with #121, close, comment, claim, release, push and PR creation each verify the result even with event capture off. In v2, compare `write_exit_code` with `verification` and the final `exit_code`. For instance, a close can return 11 with `confirmed` if the issue closed before the response was lost. An unchanged open issue after a zero return gives `mismatch` and a nonzero final exit. Incomplete evidence gives `unknown`.

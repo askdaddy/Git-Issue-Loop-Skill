@@ -553,6 +553,8 @@ PR 详情只读 `integration pr-view PR编号` 允许三角色；外部贡献按
 
 **可选的宿主派发登记**　仅在明确接入时按[宿主示例](README_CN.md#核对宿主派发)为已知票号新建仓外私有目录。由 `host.sh start DIR N` 代替普通启动，跨 shell 和角色沿用独立目录与句柄。业务前缀改为 `bash scripts/host.sh call DIR CTX [--capture] standard`，按次指定 `--capture` 才采集。严格核对后以 `host.sh resume DIR N CTX` 换号，绑定缺失或冲突时暂停核对。按[接入说明](references/runtime-output.md#host-dispatch)停用或导出，用 [host-report](references/window-metrics.md#host-report) 分别核对入口、启用、送达与归属。只报告已接入的范围。
 
+明确需要[短命令计时](references/window-metrics.md#command-timing)时，含 #124 的宿主可在调用中使用 `--capture --timing` 并以 `host.sh snapshot DIR --timing` 导出。缺失时钟不安装依赖、不重放调用。计时与终态分开核对。
+
 **普通入口与通用规则**
 
 1. 启动一次，保存 `ctx=$(bash scripts/run.sh start N)` 返回的完整句柄。为本任务绑定参数前缀 `bash scripts/run.sh --context "$ctx"`，后续每次新 shell 都由宿主自动带上该前缀再追加 `--role ROLE …`，不可要求操作者逐条填号。单个工作流脚本也可由 `bash scripts/run.sh start N -- bash workflow.sh` 启动，子进程自动继承 `ILOOP_CONTEXT`。角色交接保留绑定和节点序号。切换仓库、工单、并行任务均新建独立绑定，不共享全局变量或文件。

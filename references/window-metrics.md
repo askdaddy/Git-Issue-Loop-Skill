@@ -178,6 +178,28 @@ asof=$to
 
 范围仅限本次接入。绕过派发器或连同范围边界一并遗失的调用无法追溯。真实宿主试点、隔离模拟、未接入的历史分别报告，不能从局部满分推断其他任务、全部宿主或 #112–#115 的实际覆盖率。
 
+<a id="command-timing"></a>
+### 5.1 单次命令耗时
+
+使用含 #124 的版本。在[宿主示例](../README_CN.md#核对宿主派发)的新任务里，把第一次 guard 和最后的导出分别换成下面两行，其余步骤保留。只在有权执行的仓库试跑。
+
+```bash
+bash scripts/host.sh call "$dir" "$ctx" --capture --timing standard --role developer guard developer 42
+bash scripts/host.sh snapshot "$dir" --timing | bash scripts/metrics.sh host-report "$from" "$to" "$to"
+```
+
+仍应送达 3/3。看 `03 duration host-command` 和 `32 timing`。仅首条计时且时钟可用时，3 次应发中 valid=1、unknown=2。全无能力时 valid=0、unknown=3。`0ms` 表示差值不足一个报告刻度。`missing` 表示没有该槽的计时，不能补零。旧事件的 `zero-ticks` 仅说明没有跨过 UTC 秒界。
+
+扩展导出在宿主快照之后附加 `timings v1` 与独立行。第 4 节有真实对应关系的调用清单也可按同样格式提供计时。只关联同一调用，不能把完整宿主快照与旧清单拼接，也不能从旧事件反推毫秒。给旧读取器时用普通导出。
+
+```text
+timing SLOT v1 ISSUE EVENT_ID mono-ms VALUE
+```
+
+用独立登记的 SLOT 关联，核对工单与终态事件 ID。VALUE 是最多 15 位的非负整毫秒，或 `no-clock`（无能力或取样失败）、`reset`（时钟域改变）、`negative`（末样更小）、`invalid`（坏值）。同文重复只计一次。异文 `conflict`、错配 `mismatch`、坏记录和无可靠终态 `unverified-terminal` 只给未知。无法分配到当前应发槽的记录计入 `unassigned`。计时不能修复错票、非法终态或事件冲突。
+
+`mono-ms` 采用[宿主的单调时钟](runtime-output.md#host-dispatch)，包含启动、采样和采集收尾。1 ms 是输出刻度，误差还受探针和调度开销影响。比较时固定命令、系统、负载、入口和采集方式，列样本量和独立参照的起止边界。UTC 用于划窗，单次命令耗时不得当作阶段净时长或研发工时。
+
 ## 6. 复算、差异与排障
 
 固定仓库、范围、版本和截止点，将输出保存在操作者选定的位置，用 `diff -u before.txt after.txt` 比较。只改一条事实，再从明细定位到汇总。相同证据乱序后应无差异。窗口错误、错仓、冲突键和非法日期应修复源数据后再算，非零退出时丢弃输出。`partial` 先查首轮及缺页，`unknown-pair` 查两端凭据，`ambiguous-events` 核对独立槽位和重复 ID。禁止自动补写或重试业务操作。
