@@ -37,6 +37,56 @@ def phase($action):
   elif ($name | test("\\Ariper-(research|innovation|plan|execute|review|verified|blocked)\\z"))
   then point($action; $name[6:]) else empty end;
 
+def oid: type == "string" and test("\\A([0-9a-f]{40}|[0-9a-f]{64})\\z");
+def branch:
+  type == "string" and test("\\A[A-Za-z0-9_][A-Za-z0-9_./-]*\\z") and
+  (test("\\.\\.|//|/\\.|\\.lock(/|\\z)|[./]\\z") | not);
+def serial: type == "string" and test("\\A[1-9][0-9]{0,15}\\z") and (tonumber | positive);
+
+# No search for a heading or link. Only the first line after an optional
+# summary envelope can declare evidence. Never pass through an invalid token.
+def declaration($kind):
+  select((.id | positive) and (.body | type) == "string" and (.created_at | utc) != null) |
+  (.body | split("\n") | map(rtrimstr("\r"))) as $lines |
+  (if ($lines[0] // "") | test("\\A<!-- iloop-summary run_id=(r-[0-9a-f]{32}|unknown) node=[1-9][0-9]* -->\\z")
+   then $lines[1] else $lines[0] end) as $line |
+  select($line != null and ($line | test("\\A<!-- iloop-(qa|delivery)\\b"))) |
+  [.body | match("<!-- iloop-(qa|delivery)\\b"; "g") | .captures[0].string] as $marks |
+  (if ($marks | unique | length) > 1 then "both" else $marks[0] end) as $what |
+  ($line | split(" ")) as $f |
+  "\($num) \($stream) \(.id)" as $key |
+  "defect \($key) \($what)" as $bad |
+  if $kind != "note" then "\($bad) edited"
+  elif ($marks | length) > 1 then "\($bad) duplicate"
+  elif $f[2] != "v1" then "\($bad) unsupported-version"
+  elif ($f | length) != (if $what == "qa" then 8 else 12 end) or $f[-1] != "-->" or
+       $f[1] != "iloop-" + $what or ($f[4] | serial | not) or ($f[4] | length) > 15 or ($f[6] | oid | not)
+  then "\($bad) malformed"
+  elif $f[3] != ($num | tostring) then "\($bad) wrong-issue"
+  elif $what == "qa" then
+    if $f[5] | test("\\A(pass|fail|unknown)\\z") then "qa \($key) v1 \($f[4]) \($f[5]) \($f[6])"
+    else "\($bad) malformed" end
+  elif ($f[5] | serial | not) or ($f[8] | serial | not) then "\($bad) malformed"
+  elif $f[7] != $repo then "\($bad) wrong-repo"
+  elif ($f[9] | branch | not) or $f[9] == $f[10] or $f[10] != "riper/\($num)" then "\($bad) wrong-branch"
+  else "delivery \($key) v1 \($f[4]) \($f[5]) \($f[8]) \($f[6]) \($f[9]) \(.created_at | utc)" end;
+
+# Private projection of a numbered detail GET. Only its comparison verdict
+# will reach the snapshot. The current merge state is never delivery evidence.
+def detail:
+  (.created_at | utc) as $created |
+  (if $platform == "glab" then
+     [.iid, .web_url, .source_project_id, .target_project_id, .source_branch, .target_branch, .sha]
+   else [.number, .html_url, .head.repo.full_name, .base.repo.full_name, .head.ref, .base.ref, .head.sha] end) as $p |
+  (if $platform == "glab" then $project else $path end) as $expected |
+  if ($p | index(null)) != null or $created == null then "missing-field"
+  elif $p[0] != $detail_id or $p[1] != $pull + ($detail_id | tostring) then "wrong-pr"
+  elif $p[2] != $expected or $p[3] != $expected then "wrong-repo"
+  elif $p[4] != "riper/\($num)" or ($p[5] | branch | not) then "wrong-branch"
+  elif ($p[6] | oid | not) then "missing-field"
+  elif $platform == "glab" and .diff_refs.head_sha != null and .diff_refs.head_sha != $p[6] then "wrong-sha"
+  else "detail \($p[5]) \($p[6]) \($created)" end;
+
 # Only a unique same-repository link can accompany a note. An edit can add a
 # link after closure, so compare the original timestamps before rounding.
 def note:
@@ -50,6 +100,7 @@ def note:
    else [] end) as $links |
   (if $known then empty else "!field" end),
   point($kind; if ($links | length) == 1 then $links[0] else "-" end),
+  declaration($kind),
   (if ($links | length) > 1 then candidate($links[]) else empty end);
 
 def related($pr):
@@ -118,7 +169,8 @@ def wrong:
     (.issue.html_url != null and .issue.html_url != $web + $suffix) or .issue.pull_request != null
   end;
 
-if type != "array" then error("page") else
+if $detail_id != null then detail
+elif type != "array" then error("page") else
   "N\(length)",
   (.[] | if type != "object" then "!field"
          elif wrong then error("target")

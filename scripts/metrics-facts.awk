@@ -21,7 +21,7 @@ function review(k,t,    r,when) {
     rounds[t]++
     if (at[k]<0) ambiguous[t]=1
 }
-function quality(t,    i,k,first,prev,n,bad,status,reason) {
+function quality(t,    i,k,first,prev,n,bad,status,reason,last) {
     # Round numbers are evidence of position, independent of input order.
     prev=-1
     for (i=1;i<=rounds[t];i++) {
@@ -34,7 +34,7 @@ function quality(t,    i,k,first,prev,n,bad,status,reason) {
         else if (redo[k]!=-2 || verdict[k]=="unknown") bad=1
     }
     first=roundKey[t,1]
-    if (tickets[t]!="complete" || ambiguous[t]) {
+    if ((tickets[t]!="complete" && !structuredQA[t]) || ambiguous[t]) {
         status="unknown"; reason="incomplete-or-conflicting-history"
     } else if (!first || !inside(at[first])) {
         status="excluded"; reason=(first ? "first-outside" : "no-review")
@@ -44,6 +44,13 @@ function quality(t,    i,k,first,prev,n,bad,status,reason) {
         status=(verdict[first]=="pass" ? "yes" : "no"); reason="first-" verdict[first]
     }
     classify("first-pass","ticket",t,status,reason)
+    if (hasDeclarations) {
+        last=roundKey[t,rounds[t]]
+        if (!ambiguous[t] && first && inside(at[first]) && (tickets[t]=="complete" || structuredQA[t])) {
+            classify("final-pass","ticket",t,(verdict[last]=="pass" ? "yes" : verdict[last]=="fail" ? "no" : "unknown"),
+                     "final-" verdict[last])
+        } else classify("final-pass","ticket",t,status,reason)
+    }
     if (status=="yes" || status=="no") {
         status=(n ? "yes" : bad ? "unknown" : "no")
         reason=(n ? "confirmed-rounds=" n : bad ? "unresolved-rework" : "no-rework")
@@ -180,6 +187,7 @@ function facts(    k,t,id,i,n,names) {
     for (id in pairs) pair(id)
     for (k in active) if (kind[k]=="phase") { $0=data[k]; phase(k,issue[k]) }
     rate("first-pass","ticket"); rate("rework","ticket")
+    if (hasDeclarations) rate("final-pass","ticket")
     print "04 confirmed-rework-rounds", reworks+0
     rate("enter","opportunity"); rate("close","opportunity")
     n=split("research innovation plan execute review",names)

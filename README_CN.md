@@ -209,6 +209,12 @@ DATA
 
 含 #123 的源码可用 `metrics.sh timeline HOST/OWNER/REPO N` 只读获取一张或多张获准工单的历史。每次关闭都要复核交付依据，重开后再关也要单独核对。等待和阻塞轨迹完整才能计算阶段净时长。先试[离线样例与复核步骤](references/window-metrics.md#timeline)，无需访问平台。
 
+### 按关票事件追溯 QA 轮次
+
+含 #132 的版本在正式 QA 评论首行写 `<!-- iloop-qa v1 N ROUND VERDICT SHA -->`。轮次按票从 1 连续编号，判定填 `pass`、`fail` 或 `unknown`，提交号用完整验收 SHA。核实 PR/MR 后另发交付评论，首行写 `<!-- iloop-delivery v1 N ROUND QA_ID SHA HOST/OWNER/REPO PR BASE HEAD -->`，引用通过报告的数字评论 ID 和同一提交。关票前回读确认。其他链接可留在正文。
+
+用 `timeline` 采集后以 `report` 复算，按 `16 delivery` 从关闭 ID 追到两条评论和对应 PR。后续合并不能证明原交付顺序。保留旧评论原样。见[两条评论示例](references/integration.md#delivery-declarations)与[双链接离线复算](references/window-metrics.md#delivery-replay)。
+
 ## 认领、交接和释放
 
 当前源码为每次认领单独生成匿名编号。平台仍显示其自身的作者信息。用 `issue claim 42 get` 核对占用，已认领的工单应跳过。陈旧或有争议的认领交人工判断。

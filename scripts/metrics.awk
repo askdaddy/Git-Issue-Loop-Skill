@@ -55,7 +55,7 @@ $1=="ticket" {
     tickets[$2]=$3
     next
 }
-$1~/^(stream|point|candidate|basis|pause|trail)$/ { timelineRead(); next }
+$1~/^(stream|point|candidate|basis|pause|trail|qa|delivery|defect)$/ { timelineRead(); next }
 $1=="ledger" {
     if (NF!=3 || $2!~/^(complete|unknown)$/ || $3!~/^(full|missing)$/ ||
         (ledger && ledger!=$0)) invalid("call ledger")

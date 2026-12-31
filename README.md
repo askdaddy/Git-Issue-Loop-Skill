@@ -298,6 +298,12 @@ For authorized real reads, run `bash /path/to/iloop/scripts/metrics.sh select ex
 
 In builds with #123, use `metrics.sh timeline HOST/OWNER/REPO N` for an authorized, read-only history of one or more issues. Check the delivery evidence for each closure, including after a reopen. Net stage time requires a complete record of waits and blocks. Try the [offline example and review steps](references/window-metrics.md#timeline) without platform access.
 
+### Match a closure to a QA round
+
+In builds with #132, start each formal QA comment with `<!-- iloop-qa v1 N ROUND VERDICT SHA -->`. Count rounds from 1 across the life of the issue. Use `pass`, `fail` or `unknown` and the full tested commit. After verifying the PR/MR, start a separate delivery comment with `<!-- iloop-delivery v1 N ROUND QA_ID SHA HOST/OWNER/REPO PR BASE HEAD -->`. Use the passing comment’s numeric ID and the same commit. Check the posted evidence before closing. Other links can stay in the body.
+
+Run `timeline` and replay its output with `report`. Trace `16 delivery` from the closure ID to the two comments and the PR. A later merge alone proves no ordering. Keep old comments intact. See the [two sample comments](references/integration.md#delivery-declarations) and [offline example with two PR links](references/window-metrics.md#delivery-replay).
+
 ## Coordinate a claim
 
 The current source uses a fresh anonymous ID for each claim. The platform still shows its own author. Check `issue claim 42 get` for occupancy. Skip claimed issues and leave disputed or stale claims for human review.

@@ -24,15 +24,20 @@ def run(*args, data="", reject=False):
     return p.stdout
 
 
-def select(queue, issue="7", reject=False, remote=None):
+def collect(queue, issue="7", reject=False, remote=None):
     (home/"queue").write_text(json.dumps(queue))
     (home/"calls").write_text("")
     raw = run("bash", tool, "timeline", remote or repo, *issue.split(), reject=reject)
+    assert (home/"calls").read_text() == "ok\n"*len(queue), (cli, "GET allowlist", len(queue))
+    return raw
+
+
+def select(queue, **opts):
+    raw = collect(queue, **opts)
     if raw:
         report = run("bash", tool, "report", repo, *window, data=raw)
         for row in raw.splitlines()[2:]:
             assert ("12 " if row.startswith("stream ") else "13 ")+row in report.splitlines()
-    assert (home/"calls").read_text() == "ok\n"*len(queue), (cli, "GET allowlist", len(queue))
     return raw.splitlines()[1:]
 
 
@@ -142,6 +147,58 @@ with tempfile.TemporaryDirectory() as tmp:
         check(rows,state,"1 partial field")
         assert f"point 7 {state} 11 {window[0]} close -" in rows
         print("PASS",cli,"GET scope, target, ordinary pagination, failures, privacy, report")
+
+        # #132. Replay the two links from #122. Only #127 may trigger a detail GET.
+        source = "gl-note" if gl else cli
+        sha = "b"*40
+        header = "<!-- iloop-summary run_id=unknown node=5 -->\r\n"
+        marker = f"<!-- iloop-delivery v1 7 1 106 {sha} {repo} 127 main riper/7 -->"
+        note = other[1][2][0] if gl else p1[2]
+        qa = dict(note, id=106, body=header+f"<!-- iloop-qa v1 7 1 pass {sha} -->\r\n"+secret)
+        delivered = "2025-12-01T10:01:00Z"
+        closed = dict(close, id=108, created_at="2025-12-01T10:02:00Z")
+        endpoint = base.split("/issues/")[0]+("/merge_requests/" if gl else "/pulls/")+"127"
+        project = {"full_name":"o/r"}
+        detail = {num:127, url:link+"127", "created_at":stamp, "title":secret}
+        if gl:
+            detail.update(source_project_id=5, target_project_id=5, source_branch="riper/7",
+                          target_branch="main", sha=sha)
+        else:
+            detail.update(head=dict(ref="riper/7",repo=project,sha=sha),base=dict(ref="main",repo=project))
+
+        def evidence(links=(126,127), line=marker, edited=False, changes=None, defect=None):
+            body = header+line+"\n"+secret+" "+" ".join(link+str(n) for n in links)
+            msg = dict(note, id=107, body=body, created_at=delivered,
+                       updated_at=window[1] if edited else delivered)
+            notes = [msg,qa]
+            queue = [first,page(path, [closed] if gl else [closed,*notes], hints="X-Total-Pages: 1\r\n")]
+            if gl:
+                queue += [other[0],page("notes",notes,hints=end),other[2]]
+            if not defect:
+                queue.append(([*get,endpoint,*flags], "", dict(detail,**(changes or {}))))
+            raw = collect(queue)
+            assert f"qa 7 {source} 106 v1 1 pass {sha}\n" in raw
+            assert all(f"candidate 7 {source} {n}\n" in raw for n in links)
+            if defect:
+                assert f"defect 7 {source} 107 delivery {defect}\n" in raw
+            result = run("bash",tool,"report",repo,*window,data=raw)
+            row, = [x for x in result.splitlines() if x.startswith("16 delivery 7 108 ")]
+            return row
+
+        for links in [(126,127),(127,126),(125,127,126)]:
+            assert evidence(links)==f"16 delivery 7 108 mode=structured note=107 qa=106 round=1 pr=127 sha={sha} yes prior-evidence"
+        for change, reason in [
+            ({num:126}, "wrong-pr"), ({"created_at":window[1]}, "late-pr"),
+            ({"source_project_id":9} if gl else {"head":dict(detail["head"],repo={"full_name":"other/r"})}, "wrong-repo"),
+            ({"target_branch":"other"} if gl else {"base":dict(detail["base"],ref="other")}, "wrong-branch"),
+            ({"sha":"d"*40} if gl else {"head":dict(detail["head"],sha="d"*40)}, "wrong-sha"),
+            ({"sha":None} if gl else {"head":None}, "missing-field")]:
+            assert evidence(changes=change).endswith(" unknown "+reason), (cli,reason)
+        for line, reason in [(marker, "edited"), (marker+"\n"+marker, "duplicate"),
+                             (marker.replace(repo,"other.invalid/o/r"), "wrong-repo"),
+                             (marker.replace("riper/7","riper/8"), "wrong-branch")]:
+            assert evidence(line=line,edited=reason=="edited",defect=reason).endswith(" unknown "+reason)
+        print("PASS",cli,"#132 two links, order, QA ID, detail checks, defects, GET allowlist and redaction")
 
         # Raw counts agree with the server total, but stable IDs expose missing history.
         a, b, c = [dict(close,id=i) for i in (51,52,53)]

@@ -1,5 +1,7 @@
 # Verify Report：验收报告（R 审查阶段产出）
 
+> 发布提示（填写后移除此段）。在标题前用一行 `<!-- iloop-qa v1 N ROUND VERDICT SHA -->`，按[声明格式](../references/integration.md#delivery-declarations)填票号、同票连续轮次、`pass` / `fail` / `unknown` 和实际验收的完整提交号。不得用重试次数代替轮次。缺证说明原因，不发送占位符。
+
 > Issue: #<编号> | 阶段: [R] Review | 状态标签: `riper-review`
 > 产出角色: QA（见 `roles/reviewer.md`）——**T0：禁改业务代码；可写区域仅 `test/` 与本报告**
 > 输入: `plan.md`（冻结基线及其修订记录）
@@ -83,7 +85,7 @@
 
 - 下一角色 / 实际状态:
 - 计划版本、已验证 SHA、已完成与未完成项:
-- PR URL / base / head / 远端 SHA / 回读状态（未交付写原因）:
+- PR URL / base / head / 远端 SHA / 回读状态（未交付写原因）。确认交付后在另一条评论首行写[交付声明](../references/integration.md#delivery-declarations)，引用本轮通过报告的数字评论 ID，关票前核实该评论。
 - 阻塞与恢复条件 / 授权范围:
 - [交付与关闭](../references/integration.md#delivery-checks)的原始写结果、实际回读与未确认项
 - 认领释放的标签、审计评论与引用状态（仅填状态，严禁填写引用值）
