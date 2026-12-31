@@ -1,0 +1,70 @@
+00 window github.com/o/r 2026-12-28T07:20:00Z 2026-12-28T07:22:00Z asof=2026-12-28T07:22:02Z bounds=[from,to) rules=v1 input=v1 sample fixture
+01 sample tickets=1 complete=0 partial=1 missing=0
+02 rate close opportunity total=0 valid=0 unknown=0 excluded=0 yes=0 no=0 unknown:no-decidable-sample
+02 rate coverage call total=15 expected=15 excluded=0 invalid=0 conflicts=0 orphan=0 after-cutoff=0 matched=15 uncovered=0 15/15
+02 rate enter opportunity total=0 valid=0 unknown=0 excluded=0 yes=0 no=0 unknown:no-decidable-sample
+02 rate first-pass ticket total=1 valid=0 unknown=1 excluded=0 yes=0 no=0 unknown:no-decidable-sample
+02 rate rework ticket total=1 valid=0 unknown=1 excluded=0 yes=0 no=0 unknown:no-decidable-sample
+03 duration block unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration command precision=1000ms unit=s total=15 excluded=0 valid=15 unknown=0 zero-ticks=11 sum=4
+03 duration execute unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration execute-net unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration innovation unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration innovation-net unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration occupancy unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration plan unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration plan-net unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration research unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration research-net unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration review unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration review-net unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+03 duration wait unit=s precision=1s total=0 valid=0 unknown=0 excluded=0 sum=unknown mean=unknown
+04 confirmed-rework-rounds 0
+10 ticket 7 partial
+11 fact 7 call 1 read 2026-12-28T07:20:21Z available -
+11 fact 7 call 10 read 2026-12-28T07:20:25Z available -
+11 fact 7 call 11 read 2026-12-28T07:20:25Z available -
+11 fact 7 call 12 read 2026-12-28T07:20:26Z available -
+11 fact 7 call 13 read 2026-12-28T07:20:26Z available -
+11 fact 7 call 14 read 2026-12-28T07:20:26Z available -
+11 fact 7 call 15 read 2026-12-28T07:20:26Z available -
+11 fact 7 call 2 read 2026-12-28T07:20:22Z available -
+11 fact 7 call 3 read 2026-12-28T07:20:23Z available -
+11 fact 7 call 4 read 2026-12-28T07:20:23Z available -
+11 fact 7 call 5 read 2026-12-28T07:20:23Z available -
+11 fact 7 call 6 read 2026-12-28T07:20:23Z available -
+11 fact 7 call 7 read 2026-12-28T07:20:24Z available -
+11 fact 7 call 8 read 2026-12-28T07:20:24Z available -
+11 fact 7 call 9 read 2026-12-28T07:20:24Z available -
+20 decision first-pass ticket 7 unknown incomplete-or-conflicting-history
+20 decision rework ticket 7 unknown incomplete-or-conflicting-history
+30 call 7 1 v2 issue.priority matched
+30 call 7 10 v2 issue.retry.reset matched
+30 call 7 11 v2 integration.push matched
+30 call 7 12 v2 integration.pr-list matched
+30 call 7 13 v2 integration.pr-create matched
+30 call 7 14 v2 integration.pr-view matched
+30 call 7 15 v2 issue.close matched
+30 call 7 2 v2 issue.status matched
+30 call 7 3 v2 issue.comment matched
+30 call 7 4 v2 guard matched
+30 call 7 5 v2 issue.claim.get matched
+30 call 7 6 v2 issue.claim.claim matched
+30 call 7 7 v2 issue.claim.release matched
+30 call 7 8 v2 issue.retry.get matched
+30 call 7 9 v2 issue.retry.incr matched
+31 command 1 1s
+31 command 10 0s
+31 command 11 0s
+31 command 12 0s
+31 command 13 0s
+31 command 14 0s
+31 command 15 0s
+31 command 2 1s
+31 command 3 0s
+31 command 4 0s
+31 command 5 0s
+31 command 6 1s
+31 command 7 0s
+31 command 8 0s
+31 command 9 1s
