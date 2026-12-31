@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #123 Q2/Q3. Synthetic v1 snapshots through the offline public CLI only.
+# #123 Q2/Q3 and #132 Q3. Synthetic v1 snapshots through the offline public CLI only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset PYTHONOPTIMIZE ILOOP_EVENTS_FD
@@ -41,6 +41,73 @@ stage = [point(8, "09:57:00", "add execute"), point(9, "10:32:00", "drop execute
 wait = [point(20, "10:05:00", "note -"), point(21, "10:15:00", "note -"), "pause 1 20 21"]
 block = [point(22, "10:10:00", "add blocked"), point(23, "10:20:00", "drop blocked")]
 full = [stream, "trail 1 full", *stage, *wait, *block]
+
+
+class Delivery(unittest.TestCase):
+    sha = "a"*40
+    qa = f"qa 1 gh 40 v1 1 pass {sha}"
+    delivery = f"delivery 1 gh 41 v1 1 40 77 {sha} verified"
+    first = [stream, point(40, "10:01:00", "note -"), qa,
+             point(41, "10:02:00", "note 77"), delivery, point(42, "10:03:00", "close -")]
+
+    def test_order_and_cutoff(self):
+        for clock, verdict, why in [
+            ("10:01:00", "unknown", "unproven-order"),
+            ("10:03:00", "unknown", "unproven-order"),
+            ("10:40:00", "no", "confirmed-deviation"),
+            ("10:40:01", "unknown", "no-delivery"),
+        ]:
+            data = self.first.copy()
+            data[3] = point(41, clock, "note 77")
+            row(report(*data), "16 delivery 1 42", verdict, why)
+
+    def test_reopen(self):
+        base = self.first + [point(43, "10:05:00", "reopen -"), point(46, "10:08:00", "close -")]
+        second = [point(44, "10:06:00", "note -"), f"qa 1 gh 44 v1 2 pass {self.sha}",
+                  point(45, "10:07:00", "note -"), f"delivery 1 gh 45 v1 2 44 78 {self.sha} verified"]
+        out = report(*base, *second)
+        self.assertEqual(out, report(*reversed((base+second)*2)))
+        row(out, "16 delivery 1 42", "mode=structured", "qa=40", "note=41", "round=1", "pr=77", "yes")
+        row(out, "16 delivery 1 46", "mode=structured", "qa=44", "note=45", "round=2", "pr=78", "yes")
+        row(out, "02 rate close", "total=2", "2/2")
+        for extra in ([], [second[2], self.delivery.replace("gh 41", "gh 45")], second[:2]):
+            out = report(*base, *extra)
+            row(out, "16 delivery 1 42", "yes")
+            row(out, "16 delivery 1 46", "unknown")
+            row(out, "02 rate close", "total=2", "unknown=1", "1/1")
+
+    def test_uncertain_evidence(self):
+        for old, new, reason in [
+            ("complete ok", "partial page", "incomplete-source"),
+            ("note 77", "edited 77", "edited"),
+            ("note -", "edited -", "edited"),
+            ("pass", "fail", "qa-not-passed"),
+            (self.delivery, "defect 1 gh 41 delivery duplicate", "duplicate"),
+            (self.delivery, self.delivery.replace(self.sha, "b"*40), "wrong-sha"),
+            ("v1 1", "v1 2", "missing-round"),
+            *[("verified", why, why) for why in ("wrong-repo", "wrong-branch", "wrong-sha", "missing-pr")],
+        ]:
+            with self.subTest(new=new):
+                data = [s.replace(old, new) for s in self.first]
+                out = report(*data)
+                row(out, "16 delivery 1 42", "unknown", reason)
+                row(report(*data, "basis 1 42 41 77"), "16 delivery 1 42", "unknown")
+                if new == "fail":
+                    row(out, "02 rate rework", "unknown=1")
+
+    def test_conflicts(self):
+        for extra in ([self.delivery.replace("77", "78")],
+                      [point(51, "10:02:01", "note -"), self.delivery.replace("gh 41", "gh 51")],
+                      [point(51, "10:02:01", "note -"), self.qa.replace("gh 40", "gh 51")],
+                      [point(51, "10:02:01", "note -"), f"qa 1 gh 51 v1 2 fail {self.sha}"],
+                      [f"review 1 51 manual {day}10:01:00Z 1 fail ?"], ["basis 1 42 41 78"]):
+            out = report(*self.first, *extra)
+            row(out, "16 delivery 1 42", "unknown")
+            self.assertEqual(out, report(*reversed(self.first+extra)))
+        missing = [s.replace("v1 1 40", "v1 2 50") for s in self.first]
+        out = report(*missing)
+        row(out, "16 delivery 1 42", "unknown", "missing-qa")
+        row(out, "02 rate final-pass", "unknown=1")
 
 
 class Timeline(unittest.TestCase):

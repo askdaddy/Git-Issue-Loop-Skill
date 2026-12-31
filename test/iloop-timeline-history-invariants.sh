@@ -78,4 +78,47 @@ check(report(complete), "20 decision first-pass ticket 1", "yes")
 conflict = complete + "review 1 122 manual 2026-12-25T01:00:00Z 1 fail ?\n"
 check(report(conflict), "20 decision first-pass ticket 1", "unknown")
 print("PASS Q4 controls: ticket-local unique claim pairs and independent manual QA history")
+
+# #132. Public #120–124 note and event IDs and UTC times, reduced to
+# relevant evidence. Declarations, detail checks and commit IDs are synthetic.
+window = ("2026-12-30T00:00:00Z", "2026-12-31T01:54:25Z", "2026-12-31T01:54:25Z")
+history = f"snapshot v1 {repo} sample fixture\n"
+evidence, manual, declared = [], [], []
+for ticket, rounds, note, sent, close, closed in [
+    (120, [(8212744008,"06:48:30",41213143914,"06:49:20"), (8212880650,"06:54:56")],
+     8212912302,"06:56:26",41213692300,"06:56:44"),
+    (121, [(8214417973,"08:03:56")],8214456704,"08:05:36",41219351283,"08:05:49"),
+    (122, [(8215581926,"08:53:12")],8215618090,"08:54:44",41223549971,"08:54:56"),
+    (123, [(8216432079,"09:27:47",41226675312,"09:28:30"), (8216611895,"09:35:10",41227412967,"09:36:19"),
+           (8216743071,"09:40:32")],8216780160,"09:42:04",41227945709,"09:42:17"),
+    (124, [(8240927412,"01:43:14")],8240966136,"01:45:00",41317886995,"01:45:18"),
+]:
+    day = "2026-12-31T" if ticket==124 else "2026-12-30T"
+    pr = ticket+5
+    evidence += [f"ticket {ticket} partial", f"stream {ticket} gh 1 2026-12-31T01:55:00Z complete ok"]
+    for index, (qa, when, *redo) in enumerate(rounds, 1):
+        sha = f"{qa:040x}"
+        evidence.append(f"point {ticket} gh {qa} {day}{when}Z note -")
+        if redo:
+            evidence.append(f"point {ticket} gh {redo[0]} {day}{redo[1]}Z add plan")
+        declared.append(f"qa {ticket} gh {qa} v1 {index} {'fail' if redo else 'pass'} {sha}")
+    if ticket==122:
+        evidence += ["candidate 122 gh 126", "candidate 122 gh 127"]
+    evidence += [f"point {ticket} gh {note} {day}{sent}Z note {'-' if ticket==122 else pr}",
+                 f"point {ticket} gh {close} {day}{closed}Z close -"]
+    manual.append(f"basis {ticket} {close} {note} {pr}")
+    declared.append(f"delivery {ticket} gh {note} v1 {index} {qa} {pr} {sha} verified")
+
+check(report(history+"\n".join(evidence)), "02 rate close", "valid=0", "unknown=5")
+baseline = report(history+"\n".join(evidence+manual))
+check(baseline, "02 rate close", "valid=4", "unknown=1", "4/4")
+check(baseline, "14 closure 122 gh 41223549971", "unknown", "wrong-reference")
+out = report(history+"\n".join(evidence+declared))
+assert out == report(history+"\n".join(reversed((evidence+declared)*2)))
+check(out, "16 delivery 122 41223549971", "mode=structured", "note=8215618090", "qa=8215581926", "pr=127", "yes")
+assert sum(s.startswith("24 review ") for s in out)==8
+for metric, score in [("first-pass","3/5"),("rework","2/5"),("final-pass","5/5"),("close","5/5")]:
+    check(out, "02 rate "+metric, "valid=5", score)
+check(out, "04 confirmed-rework-rounds", "3")
+print("PASS #132 five closures, 0/5 -> 4/5 -> 5/5 decidable, eight QA rounds, three confirmed returns")
 PY
