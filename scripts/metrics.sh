@@ -55,7 +55,7 @@ case "${1:-}" in
       [[ $# == 4 ]] || usage
       repo=""
       shift
-      reader+=(-f "$here/metrics-host.awk")
+      reader+=(-f "$here/host-results.awk" -f "$here/metrics-host.awk")
     else
       [[ $# == 5 ]] || usage
       shift 2

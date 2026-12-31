@@ -43,5 +43,5 @@ capture_slot!="" {
 }
 END {
     if (bad) exit 2
-    if (projected!="") print projected
+    if (projected!="") { print projected; eventOutcome() }
 }

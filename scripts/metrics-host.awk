@@ -111,15 +111,20 @@ function hostSlot(i,    d,s,f,r,t,label,reason,enabled,hasReceipt,attribution) {
         return
     }
     hExpected++
-    hTiming[i]=""
-    if (d[5]=="v2") hRequired++
+    hMatchedEvent[i]=""
+    if (d[5]=="v2") {
+        hRequired++
+        commandReason[i]=""
+    }
     split(hRows["receipt",i],r)
     if (i in hConflict) reason="conflict"
     else if (f[3]=="") reason="unfinished"
     else if (f[3]=="interrupted") reason="interrupted"
     else if (f[4]!="reliable") reason="capture-failed"
     else if (!hasReceipt) {
-        print label,"uncovered",(i in hLate ? "after-cutoff" : "missing-receipt")
+        reason=(i in hLate ? "after-cutoff" : "missing-receipt")
+        if (d[5]=="v2") commandReason[i]=reason
+        print label,"uncovered",reason
         return
     } else if (r[3]!=d[5] || "#" r[4]!="#" d[6] || r[5]!=d[7] || stamp(r[10])<t) {
         hConflict[i]=1
@@ -127,15 +132,19 @@ function hostSlot(i,    d,s,f,r,t,label,reason,enabled,hasReceipt,attribution) {
     }
     if (reason) {
         hUnreliable++
-        if (d[5]=="v2") hUnreliableBound++
+        if (d[5]=="v2") {
+            hUnreliableBound++
+            commandReason[i]=reason
+        }
         print label,reason
         return
     }
     hMatched++
     attribution=(d[5]=="v1" ? "unbound-v1" : binding(d,s,r))
     if (attribution=="correct" || (d[5]=="v1" && s[3]==hScope && s[4]==hTask &&
-        "#" s[5]=="#" hIssue && "#" d[6]=="#" hIssue && d[8]==r[6])) hTiming[i]=r[9]
+        "#" s[5]=="#" hIssue && "#" d[6]=="#" hIssue && d[8]==r[6])) hMatchedEvent[i]=r[9]
     if (attribution=="correct") hCorrect++
+    else if (d[5]=="v2") commandReason[i]=attribution
     print label,"matched",attribution
 }
 
@@ -164,8 +173,9 @@ END {
     else if (hMissing) hGap="missing-dispatch"
     else if (hAmbiguous) hGap="conflict"
     else if (hNotStarted) hGap="not-started"
+    reportCommands()
     if (timed) {
-        for (i in hTiming) timingSlot(i,hIssue,hGap ? "" : hTiming[i])
+        for (i in hMatchedEvent) timingSlot(i,hIssue,hGap ? "" : hMatchedEvent[i])
         timingTotals()
     }
     # Report gap starts without iterating over an untrusted, possibly sparse COUNT.

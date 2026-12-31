@@ -103,6 +103,37 @@ task render 1 '# Resume'
 
 含 #124 的版本可将示例中的 `--capture` 换成 `--capture --timing`，并用 `snapshot "$dir" --timing` 查看[单次命令耗时](references/window-metrics.md#command-timing)。可选探针使用已有的 Python 3.10+ 单调时钟，包含启动和采集开销。缺测保留未知。给旧读取器导出时省略快照的计时选项。
 
+### 从宿主报告定位失败
+
+含 #130 的版本在开启 `--capture` 时保留脱敏结果。加 `snapshot "$dir" --results` 显式导出，可同时用 `--timing`。从源码根目录用 Bash 执行下面的本地示例。它在临时仓库的 `riper/8` 上检查工单 7，预期提示分支不一致并退出 1。第二份报告只读旧格式，不会再次执行命令。
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  scripts="$PWD/scripts"
+  private=$(mktemp -d "${TMPDIR:-/tmp}/iloop.XXXXXXXX")
+  cd "$private"
+  git init -q -b riper/8 repo
+  cd repo
+  dir="$private/task"
+  from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ctx=$(bash "$scripts/host.sh" start "$dir" 7)
+  rc=0
+  bash "$scripts/host.sh" call "$dir" "$ctx" --capture standard \
+    --role reviewer guard reviewer 7 || rc=$?
+  test "$rc" = 1
+  sleep 1
+  to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  bash "$scripts/host.sh" snapshot "$dir" --results > "$private/results.txt"
+  bash "$scripts/metrics.sh" host-report "$from" "$to" "$to" < "$private/results.txt"
+  bash "$scripts/host.sh" snapshot "$dir" |
+    bash "$scripts/metrics.sh" host-report "$from" "$to" "$to"
+)
+```
+
+首份报告送达和归属均为 1/1。看 `04 commands` 的 `failed=1` 和 `success_share=0/1`，再查 `33 command 1 guard failed`，进程码和事件码均为 1。第二份显示 `unknown:no-results`。旧读取器请省略扩展选项。写入异常时分开看命令、平台核验和私有交接，勿自动重发。详见[逐槽结果与缺测](references/window-metrics.md#command-results)。
+
 ## 核对写入结果
 
 含 #121 的源码即使关闭事件采集，也会核验关票、评论、认领、释放、推送和创建 PR。v2 分开看 `write_exit_code`、`verification` 和最终 `exit_code`。例如关票已生效但丢回执时，可同时看到原码 11、`confirmed` 和最终码 11。若原码 0 却仍开放，则为 `mismatch`，最终退出非零。证据不足保留 `unknown`。

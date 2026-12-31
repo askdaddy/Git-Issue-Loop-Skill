@@ -308,3 +308,13 @@ ILOOP_EVENTS_FD=3 ./scripts/git-ops.sh --role developer issue status 42 riper-ex
 - 下一步: QA 按冻结 plan 第 3 步验收
 - 证据: 事件 run_id（见上）与提交 SHA
 ```
+
+<a id="host-results"></a>
+## 宿主结果与安全恢复
+
+含 #130 的源码在 `host.sh call` 显式启用 `--capture` 后，对支持的 v2 命令在宿主私有目录分别保留业务进程退出码和经核验的事件字段。不开启采集时不生成这些记录。沿用已有调度与终态版本。事件投影不含原始流、参数、正文、身份、路径、凭据或私有引用。文件写入故障不改变主命令退出码，私有交接仍独占 fd 4。仅导出受限字段，保留任务目录与快照时须继续私下保管。
+
+普通 `snapshot` 不导出结果。显式添加 `--results` 后用 [host-report 逐槽核对](window-metrics.md#command-results)。进程码来自宿主，事件 `exit_code` 由包装器报告，`write_exit_code` 和 `audit_exit_code` 分别来自实际写入与审计操作。最终码与原写入码可能不同。缺失字段不能从其他码反推。投影是受限观察，不认证写入者，也不授予后续操作权限。
+
+- 遇到 `partial`、`mismatch`、`unknown` 或两端退出码矛盾，先查同槽来源，再按[写后恢复](#write-recovery)只读核对。普通评论即便同文存在，缺乏唯一身份仍不能确认。
+- 对认领与释放分别看标签、审计和[回执状态](#claim-receipts)。`available` 仅说明当时交出，不能证明现在仍持有。遇到 `withheld` 保留现场并人工核对。禁止从导出恢复私有引用或据此自动释放。

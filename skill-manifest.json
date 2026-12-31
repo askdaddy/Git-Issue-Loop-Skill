@@ -30,6 +30,7 @@
       "scripts/event-schema.awk",
       "scripts/host.sh",
       "scripts/host-records.awk",
+      "scripts/host-results.awk",
       "scripts/metrics-host.awk",
       "scripts/metrics-select.awk",
       "scripts/metrics-timeline.awk",
