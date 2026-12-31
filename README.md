@@ -192,6 +192,37 @@ Keep the directory and current handle together across shells and roles. Verify r
 
 In builds with #124, replace `--capture` above with `--capture --timing` and use `snapshot "$dir" --timing` to see [elapsed milliseconds](references/window-metrics.md#command-timing). The optional probe uses an existing Python 3.10+ monotonic clock. It includes startup and capture overhead. Missing timings remain unknown. Omit the snapshot flag for legacy readers.
 
+### Locate a failed command
+
+In builds with #130, `--capture` keeps a restricted projection of command results. Export it with `snapshot "$dir" --results`, optionally alongside `--timing`. Run this Bash example from the source root. It checks issue 7 on a temporary repository’s `riper/8` branch. Expect a branch mismatch and exit code 1. The second report reads the legacy format without repeating the call.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  scripts="$PWD/scripts"
+  private=$(mktemp -d "${TMPDIR:-/tmp}/iloop.XXXXXXXX")
+  cd "$private"
+  git init -q -b riper/8 repo
+  cd repo
+  dir="$private/task"
+  from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ctx=$(bash "$scripts/host.sh" start "$dir" 7)
+  rc=0
+  bash "$scripts/host.sh" call "$dir" "$ctx" --capture standard \
+    --role reviewer guard reviewer 7 || rc=$?
+  test "$rc" = 1
+  sleep 1
+  to=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  bash "$scripts/host.sh" snapshot "$dir" --results > "$private/results.txt"
+  bash "$scripts/metrics.sh" host-report "$from" "$to" "$to" < "$private/results.txt"
+  bash "$scripts/host.sh" snapshot "$dir" |
+    bash "$scripts/metrics.sh" host-report "$from" "$to" "$to"
+)
+```
+
+The first report shows 1/1 delivery and attribution. Find `failed=1` and `success_share=0/1` under `04 commands`, then inspect `33 command 1 guard failed`. Both process and event exit codes are 1. The second report shows `unknown:no-results`. Omit extension flags for legacy readers. For writes, check the command, remote verification and private handoff separately before deciding how to recover. Never replay automatically. See [per-slot results and missing data](references/window-metrics.md#command-results).
+
 ## Reconcile a write
 
 In builds with #121, close, comment, claim, release, push and PR creation each verify the result even with event capture off. In v2, compare `write_exit_code` with `verification` and the final `exit_code`. For instance, a close can return 11 with `confirmed` if the issue closed before the response was lost. An unchanged open issue after a zero return gives `mismatch` and a nonzero final exit. Incomplete evidence gives `unknown`.

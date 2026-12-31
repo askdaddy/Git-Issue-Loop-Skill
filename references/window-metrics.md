@@ -205,3 +205,33 @@ timing SLOT v1 ISSUE EVENT_ID mono-ms VALUE
 固定仓库、范围、版本和截止点，将输出保存在操作者选定的位置，用 `diff -u before.txt after.txt` 比较。只改一条事实，再从明细定位到汇总。相同证据乱序后应无差异。窗口错误、错仓、冲突键和非法日期应修复源数据后再算，非零退出时丢弃输出。`partial` 先查首轮及缺页，`unknown-pair` 查两端凭据，`ambiguous-events` 核对独立槽位和重复 ID。禁止自动补写或重试业务操作。
 
 按[离线维护检查](../docs/README.md#本地维护检查)运行回归。固定样例只验证计算规则。历史复查必须另列来源、版本和缺口，不能用样例命中率推断真实覆盖率或效率提升。
+
+<a id="command-results"></a>
+## 逐槽命令结果
+
+含 #130 的版本可从[中文](../README_CN.md#从宿主报告定位失败)或[英文](../README.md#locate-a-failed-command)入口复现一次失败。对已开启采集的同一任务，用下面的命令同时检查结果和计时。省略 `--timing` 可单独核对结果。导出不补采旧数据。
+
+```bash
+bash scripts/host.sh snapshot "$dir" --results --timing |
+  bash scripts/metrics.sh host-report "$from" "$to" "$asof"
+```
+
+### 先看分母，再定位异常
+
+1. 核对 `01 host` 的缺口和 `02 rate attribution` 的分母。派发时间落入左闭右开窗口、已启动且应发的 v2 调用各占一槽。采集关闭、已知不支持及直调 v1 不计入命令结果。未接入的命令无法由快照证明。
+2. `04 commands` 的 `observed` 为实际可列举的适用槽数，等于 `known + unknown`。已知数等于 `success + failed + partial + denied`。分母可信且非零时，`success_share` 为已证实成功数 / 全部适用数，缺测仍在分母中。仅能从中确认已证明的成功占比。分母不可证时 `applicable=unknown`，零分母或缺口均显示原因。无结果区的旧快照显示 `unknown:no-results`。有结果区但旧槽位没有结果时，逐槽保留未知。孤立结果不会创造调用，查看 `unassigned`。
+3. `33 command SLOT ACTION VERDICT` 对应同号 `30 slot`。只在正常、可靠收尾、收到截止前或截止秒的匹配终态且归属正确时使用事件结果。进程和事件两项最终码都为零且事件为 success 才算成功，两个一致的非零码按事件区分失败、部分完成和拒绝。冲突时保留安全的来源值及原因，如 `exit-conflict` 和 `result-conflict`。错绑、重复冲突、缺失及中断不算成功。进程码可在终态缺失时独立显示。
+4. 分别核对 `write_exit_code`、`verification`、`audit_exit_code`、`audit_verification` 和 `claim_ref_state`。例如写入码 11、最终码 11、partial、confirmed 表示调用异常但回读已符合目标。原码 0、最终码 1、mismatch 表示平台状态不符。标签和审计即使都确认，withheld 仍表示私有交接未完成。仅只读核查，不重发、不重建或自动释放。详见[来源与安全恢复](runtime-output.md#host-results)。
+
+### 脱敏记录格式
+
+`results v1` 标识扩展。两种记录共用前缀 `KIND SLOT v1 SCOPE TASK ISSUE ACTION ROLE RUN PREV`，按任务和序号关联到原始派发及启动证据。每行以空格分列。
+
+|KIND|前缀后的字段（依次）|来源|
+|---|---|---|
+|`process`|`PROCESS_EXIT_CODE`|宿主从业务进程取得的最终码|
+|`outcome`|`EVENT_ID RESULT EXIT_CODE WRITE_EXIT_CODE VERIFICATION AUDIT_EXIT_CODE AUDIT_VERIFICATION CLAIM_REF_STATE`|与本槽已匹配终态的事件 ID 一致的受限投影|
+
+退出码只接受 0～255 或 unknown。字段枚举沿用[运行时契约](runtime-output.md#write-recovery)。无值的扩展列用 unknown 占位。报告按动作把不适用项标为 `na`，例如 guard 没有平台核验。原写入码仅用于关票、普通评论、认领、释放、推送和创建 PR。审计和私有交接仅用于认领、释放。适用但缺证据为 `unknown`，不能据此断定没有写入。
+
+扩展行乱序或同文重复不改变结果。同槽同来源的矛盾、非法值或错误关联仅使相应结果不可用。基础快照格式错误仍按原规则拒绝。一次只读取一个任务，不拼接不同任务的扩展。
