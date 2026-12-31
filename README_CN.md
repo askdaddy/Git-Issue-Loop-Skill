@@ -101,6 +101,8 @@ task render 1 '# Resume'
 
 换 shell 或角色时保留目录与当前句柄。真实恢复先核对挂起点，并行任务各用独立目录。停用登记时退回上文普通入口并关闭采集。结果仅限已接入任务。详见[接入与排障](references/runtime-output.md#host-dispatch)和[快照与分母](references/window-metrics.md#host-report)。
 
+含 #124 的版本可将示例中的 `--capture` 换成 `--capture --timing`，并用 `snapshot "$dir" --timing` 查看[单次命令耗时](references/window-metrics.md#command-timing)。可选探针使用已有的 Python 3.10+ 单调时钟，包含启动和采集开销。缺测保留未知。给旧读取器导出时省略快照的计时选项。
+
 ## 核对写入结果
 
 含 #121 的源码即使关闭事件采集，也会核验关票、评论、认领、释放、推送和创建 PR。v2 分开看 `write_exit_code`、`verification` 和最终 `exit_code`。例如关票已生效但丢回执时，可同时看到原码 11、`confirmed` 和最终码 11。若原码 0 却仍开放，则为 `mismatch`，最终退出非零。证据不足保留 `unknown`。

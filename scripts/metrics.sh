@@ -50,7 +50,7 @@ case "${1:-}" in
     done
     ;;
   report|host-report)
-    reader=(-f "$here/event-schema.awk")
+    reader=(-f "$here/event-schema.awk" -f "$here/metrics-timing.awk")
     if [[ "$1" == host-report ]]; then
       [[ $# == 4 ]] || usage
       repo=""

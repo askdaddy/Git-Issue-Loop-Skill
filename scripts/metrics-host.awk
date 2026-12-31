@@ -111,6 +111,7 @@ function hostSlot(i,    d,s,f,r,t,label,reason,enabled,hasReceipt,attribution) {
         return
     }
     hExpected++
+    hTiming[i]=""
     if (d[5]=="v2") hRequired++
     split(hRows["receipt",i],r)
     if (i in hConflict) reason="conflict"
@@ -132,6 +133,8 @@ function hostSlot(i,    d,s,f,r,t,label,reason,enabled,hasReceipt,attribution) {
     }
     hMatched++
     attribution=(d[5]=="v1" ? "unbound-v1" : binding(d,s,r))
+    if (attribution=="correct" || (d[5]=="v1" && s[3]==hScope && s[4]==hTask &&
+        "#" s[5]=="#" hIssue && "#" d[6]=="#" hIssue && d[8]==r[6])) hTiming[i]=r[9]
     if (attribution=="correct") hCorrect++
     print label,"matched",attribution
 }
@@ -161,6 +164,10 @@ END {
     else if (hMissing) hGap="missing-dispatch"
     else if (hAmbiguous) hGap="conflict"
     else if (hNotStarted) hGap="not-started"
+    if (timed) {
+        for (i in hTiming) timingSlot(i,hIssue,hGap ? "" : hTiming[i])
+        timingTotals()
+    }
     # Report gap starts without iterating over an untrusted, possibly sparse COUNT.
     if (hMissing>0) {
         if (!(1 in hSlots)) print "30 slot 1 missing-dispatch gap-start"

@@ -26,6 +26,7 @@
       "scripts/metrics.awk",
       "scripts/metrics-facts.awk",
       "scripts/metrics-events.awk",
+      "scripts/metrics-timing.awk",
       "scripts/event-schema.awk",
       "scripts/host.sh",
       "scripts/host-records.awk",
