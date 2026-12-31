@@ -8,8 +8,8 @@ original_mask="$(umask)"
 umask 077
 
 usage() {
-  echo 'host.sh start DIR ISSUE | resume DIR ISSUE CONTEXT | snapshot DIR' >&2
-  echo 'host.sh call DIR CONTEXT [--capture] standard|direct|inherited --role ROLE COMMAND ...' >&2
+  echo 'host.sh start DIR ISSUE | resume DIR ISSUE CONTEXT | snapshot DIR [--timing]' >&2
+  echo 'host.sh call DIR CONTEXT [--capture] [--timing] standard|direct|inherited --role ROLE COMMAND ...' >&2
   exit 2
 }
 reject() {
@@ -127,15 +127,80 @@ snapshot() {
   done
 }
 
+# Both probes use the same interpreter and OS monotonic clock. Avoid
+# Windows Store aliases. Never send the command, stdin or private channels.
+clock_init() {
+  local name
+  for name in python3 python; do
+    clock_bin="$(type -P "$name")" || continue
+    case "$clock_bin" in *[Ww]indows[Aa]pps/*) continue ;; esac
+    return 0
+  done
+  clock_bin=""
+}
+clock_read() {
+  [[ -n "$clock_bin" ]] || return 1
+  unset ILOOP_CLAIM_REF ILOOP_CLAIM_FD ILOOP_CONTEXT
+  "$clock_bin" -I -S -c '
+import sys, time
+info = time.get_clock_info("monotonic")
+if sys.version_info < (3, 10) or not info.monotonic or info.adjustable or info.resolution > .001:
+    sys.exit(1)
+print(sys.platform, time.monotonic_ns() // 1000)
+' </dev/null 3>&- 4>&- 5>&-
+}
+record_time() {
+  local last="" value=no-clock pattern='^([a-z0-9]+) ([0-9]{1,18})$' domain a b eid
+  local tag index v ticket act who run_id prev_id stamp
+  if [[ -n "$first_tick" ]]; then
+    last="$(clock_read)" || last=""
+    if [[ -n "$last" ]]; then
+      value=invalid
+      if [[ "$first_tick" =~ $pattern ]]; then
+        domain="${BASH_REMATCH[1]}"; a="${BASH_REMATCH[2]}"
+        if [[ "$last" =~ $pattern ]]; then
+          b="${BASH_REMATCH[2]}"
+          if [[ "$domain" != "${BASH_REMATCH[1]}" ]]; then value=reset
+          elif ((10#$b < 10#$a)); then value=negative
+          else value=$(( (10#$b - 10#$a) / 1000 )); fi
+        fi
+      fi
+    fi
+  fi
+  # Bind at collection, not later to whatever receipt happens to be present.
+  [[ -f "$slot/receipt" && ! -L "$slot/receipt" ]] || return 1
+  read -r tag index v ticket act who run_id prev_id eid stamp < "$slot/receipt" || return 1
+  (set -C; printf 'timing %s v1 %s %s mono-ms %s\n' "$n" "$issue" "$eid" "$value" > "$slot/timing")
+}
+
+export_times() {
+  local path key result
+  printf 'timings v1\n'
+  for path in "$dir"/[1-9]*/timing; do
+    [[ -f "$path" && ! -L "$path" ]] || continue
+    key="${path%/*}"; key="${key##*/}"
+    [[ "$key" =~ ^[1-9][0-9]*$ ]] || continue
+    if result="$(LC_ALL=C awk -v export_slot="$key" -f "$here/event-schema.awk" \
+        -f "$here/metrics-timing.awk" < "$path" 2>/dev/null)"; then
+      printf '%s\n' "$result"
+    else
+      printf 'timing %s invalid\n' "$key"
+    fi
+  done
+}
+
+timing=off
 [[ $# -ge 2 && -n "$2" ]] || usage
 mode="$1"; dir="$2"; shift 2
 case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
 case "$mode" in
   snapshot)
+    if [[ "${1:-}" == --timing ]]; then timing=on; shift; fi
     [[ $# == 0 ]] || usage
     # Treat even our own files as untrusted. Never stream a partial export.
     result="$(snapshot | filter_records)" || exit 2
     printf '%s\n' "$result"
+    if [[ "$timing" == on ]]; then export_times; fi
     exit ;;
   start|resume)
     [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || usage
@@ -166,6 +231,7 @@ case "$mode" in
     ctx="$1"; shift
     capture=off
     if [[ "$1" == --capture ]]; then capture=on; shift; fi
+    if [[ "${1:-}" == --timing ]]; then timing="$capture"; shift; fi
     [[ $# -ge 4 && "$2" == --role ]] || usage
     entry="$1"; role="$3"; shift
     case "$role" in planner|developer|reviewer) ;; *) usage ;; esac
@@ -224,6 +290,10 @@ trap 'interrupted 143' TERM
 [[ -f "${command[1]}" && -r "${command[1]}" ]] || reject
 
 set +e
+if [[ "$timing" == on ]]; then
+  clock_init
+  first_tick="$(clock_read 2>/dev/null)" || first_tick=""
+fi
 if [[ "$capture" == on ]]; then
   # fd 5 temporarily preserves stdout around the private pipe. stdin, stderr
   # and the caller's private fd 4 are untouched in the business child.
@@ -238,6 +308,7 @@ else
   (launch "$@") 3>&-
   rc=$?
 fi
+if [[ "$timing" == on ]]; then record_time 2>/dev/null || :; fi
 if ((rc > 128)); then
   finish interrupted "$channel"
 else

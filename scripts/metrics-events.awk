@@ -35,7 +35,7 @@ function observe(id,raw,    eid,t,k,ms) {
         conflict++
         return
     }
-    receipt[id]=1
+    receipt[id]=eid
     if (!(id in eligible)) return
     ms=ev["duration_ms"]
     if (ms=="unknown") return
@@ -58,10 +58,12 @@ function coverage(    k,id,item,reason,matchCount) {
     else if (malformed || conflict || orphan) reason="ambiguous-events"
     for (id in eligible) {
         if (receipt[id]) matchCount++
+        timingSlot(id,issue[slot[id]],reason ? "" : receipt[id])
         if (!reason && receipt[id]) print "31 command",id,(id in ticks ? ticks[id] "s" : "unknown")
         print "30 call",issue[slot[id]],id,version[id],action[id],
               (reason ? "unknown:" reason : receipt[id] ? "matched" : "uncovered")
     }
+    timingTotals()
     print "02 rate coverage call","total=" expected+skipped,"expected=" (reliable && !unclear ? expected+0 : "unknown"),"excluded=" skipped+0,
           "invalid=" malformed+0,"conflicts=" conflict+0,"orphan=" orphan+0,"after-cutoff=" late+0,
           (reason ? "unknown:" reason : "matched=" matchCount+0 " uncovered=" expected-matchCount " " matchCount+0 "/" expected)
